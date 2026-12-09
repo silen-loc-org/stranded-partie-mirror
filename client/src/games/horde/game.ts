@@ -8,20 +8,27 @@
 //   HITs. The host applies them, decides kills and pays the pool.
 // * Spending goes through the host: BUY asks, BOUGHT confirms to everyone.
 // * Zombie swings are decided by the host and applied by the victim's client.
-// * Chat and the end of each run (WIPE) are persisted in the room history.
+// * The shooter's client applies the team upgrades that change a shot (split
+//   shot, crits, chain lightning) and the power-ups (frenzy, insta-kill). The
+//   host applies the rest (bounty, legion, blasts, sentries, drops, combos).
+// * Chat, the end of each stand (WIPE) and the victory (WIN) are persisted in
+//   the room history; the room's lasting progress lives in shared room state.
 
 import type { GameContext } from "../types";
 import { Audio, type Sfx } from "./audio";
 import {
-  BOUND_R, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, SPRINT, SUPPLIES, UPGRADES, WALK, WEAPONS, ZOMBIES, colorFor,
-  damageMul, handsMul, hitSpheres, insideObstacle, itemName, maxHp, money, rayObstacles, resolve, type Weapon,
+  BOUND_R, CHAIN_RANGE, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, SUPPLIES, UPGRADES,
+  UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul,
+  hitSpheres, insideObstacle, itemName, legionMul, maxHp, money, rayObstacles, regen, resolve, sentryPos, worthAt,
+  type Weapon,
 } from "./data";
 import { Hud } from "./hud";
-import { Director, type Target } from "./sim";
+import { Director, type Saved, type Target } from "./sim";
 import { View } from "./view";
 import {
-  Msg, PFlag, Phase, decode, encodeBuy, encodeChat, encodeDown, encodeHit, encodeShot, encodeState,
-  type BoughtMsg, type SnapMsg, type StateMsg, type ZSnap,
+  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodePick,
+  encodeShot, encodeState, type BoughtMsg, type KillMsg, type PickedMsg, type PickupSnap, type SnapMsg, type StateMsg,
+  type ZSnap,
 } from "./wire";
 
 const SEND_INTERVAL = 1000 / 20;
@@ -127,14 +134,35 @@ export interface World {
   phaseEnd: number;
   pool: number;
   left: number;
+  total: number;
+  ash: number;
+  won: boolean;
+  buffs: [number, number, number];
   upgrades: number[];
+  pickups: PickupSnap[];
 }
 
 export interface RunRecord {
   wave: number;
   kills: number;
+  ash: number;
   names: string;
   at: number;
+}
+
+/** Sentry turrets as drawn: where they last aimed and fired. */
+interface Strike {
+  zv: ZView;
+  damage: number;
+  flags: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface SentryView {
+  aim: number;
+  fired: number;
 }
 
 export class Game {
@@ -146,9 +174,22 @@ export class Game {
   readonly hud: Hud;
   me: Me;
   gun: Gun;
-  world: World = { run: 0, phase: Phase.Break, wave: 0, phaseEnd: 0, pool: 0, left: 0, upgrades: [0, 0, 0, 0] };
-  /** Smoothed pool for the counter. */
+  world: World = {
+    run: 0, phase: Phase.Break, wave: 0, phaseEnd: 0, pool: 0, left: 0, total: 0, ash: 0, won: false, buffs: [0, 0, 0],
+    upgrades: new Array(UPGRADE_SLOTS).fill(0), pickups: [],
+  };
+  /** Smoothed pool and kill count for the counters. */
   shownPool = 0;
+  shownTotal = 0;
+  /** Your current kill streak (from the host's combo count). */
+  combo = { n: 0, t: 0 };
+  sentries: SentryView[] = Array.from({ length: 6 }, () => ({ aim: 0, fired: 0 }));
+  /** When the room put down its billionth zombie (0 = not yet), and who was there. */
+  victory = { at: 0, names: "", seen: false };
+  private picking = new Map<number, number>();
+  private sfxAt = { kill: 0, blast: 0, sentry: 0, burrow: 0 };
+  private syncedAt = 0;
+  private bruteFeedWave = -1;
   zviews = new Map<number, ZView>();
   survivors = new Map<number, Survivor>();
   grenades: Grenade[] = [];
@@ -231,7 +272,11 @@ export class Game {
   }
 
   get maxHp(): number {
-    return maxHp(this.world.upgrades[1]);
+    return maxHp(this.world.upgrades[Up.Vigor]);
+  }
+
+  buff(i: 0 | 1 | 2): number {
+    return Math.max(0, this.world.buffs[i] - this.net.now());
   }
 
   // ---- networking ---------------------------------------------------------------
@@ -247,9 +292,11 @@ export class Game {
         this.snaps = [];
         this.lastSnap = null;
         this.records = [];
+        this.victory = { at: 0, names: "", seen: false };
       }),
       net.on("synced", () => {
         this.synced = true;
+        this.syncedAt = this.net.now();
         this.checkHost();
         this.sendState(net.now());
       }),
@@ -270,6 +317,8 @@ export class Game {
         now: () => this.net.now(),
         targets: () => this.targets(),
         broadcast: (data, persist, self = true) => this.broadcast(data, persist ?? false, self),
+        load: () => (this.net.state.horde as Saved | undefined) ?? null,
+        save: (s) => this.net.setState("horde", s),
       });
       if (this.lastSnap) this.director.adopt(this.lastSnap);
       this.snaps = [];
@@ -307,38 +356,18 @@ export class Game {
       case Msg.Hit: {
         if (replay) break;
         const h = msg.m;
-        if (this.director && from !== this.net.id) this.director.hit(h.zid, h.damage, h.head, from, h.weapon);
+        if (this.director && from !== this.net.id) this.director.hit(h.zid, h.damage, (h.flags & HFlag.Head) !== 0, from, h.weapon);
         const z = this.zviews.get(h.zid);
         if (z) z.flash = 1;
-        if (from !== this.net.id) this.view.splash(h.x, h.y, h.z, 6);
+        if (from !== this.net.id) this.view.splash(h.x, h.y, h.z, h.flags & HFlag.Crit ? 10 : 5);
         break;
       }
       case Msg.Snap:
         if (!replay && !this.director) this.onSnap(msg.m);
         break;
-      case Msg.Kill: {
-        if (replay) break;
-        const k = msg.m;
-        const z = this.zviews.get(k.zid);
-        this.recentlyDead.set(k.zid, now);
-        if (z && !z.dying) {
-          z.dying = now;
-          z.hp = 0;
-          this.view.burstInk(z.x, z.z, ZOMBIES[z.kind]?.size ?? 1);
-        }
-        this.view.decal(k.x, k.z, 1, 0.9 + Math.random() * 0.8);
-        if (k.killer === this.net.id) {
-          this.me.kills++;
-          this.hitMark = { t: now, head: k.head, kill: true };
-          this.audio.play("kill", 0.8);
-          this.view.floater(k.x, 2.2, k.z, `+${money(k.reward)}`, "#cfe8a0", true);
-          if (z?.kind === 2) this.hud.feed(`You felled a <b>brute</b> · <span class="hz-cash">+${money(k.reward)}</span>`);
-        } else if (z?.kind === 2) {
-          const who = this.nameOf(k.killer);
-          this.hud.feed(`<b>${esc(who)}</b> felled a <b>brute</b> · <span class="hz-cash">+${money(k.reward)}</span>`);
-        }
+      case Msg.Kill:
+        if (!replay) this.onKill(msg.m, now);
         break;
-      }
       case Msg.Attack: {
         if (replay) break;
         const a = msg.m;
@@ -359,7 +388,13 @@ export class Game {
       case Msg.Wipe: {
         const w = msg.m;
         this.records.push({ ...w, at: at ?? Date.now() });
-        if (!replay) this.hud.feed(`The horde took the camp at <b>wave ${w.wave}</b>, after ${w.kills} kills`);
+        if (!replay) {
+          this.hud.feed(`The horde took the camp at <b>wave ${w.wave}</b> after <b>${fmt(w.kills)}</b> kills · <span class="hz-ash">+${w.ash} ash</span>`);
+          this.hud.announce(
+            "The camp has fallen",
+            w.ash ? `+${w.ash} ash. Every ash is +10% damage, money and kill worth, forever.` : `You held out until wave ${w.wave}. Reach wave 4 to leave ash behind.`,
+          );
+        }
         break;
       }
       case Msg.Down:
@@ -371,7 +406,115 @@ export class Game {
       case Msg.Mortar:
         if (!replay) this.shells.push({ x: msg.m.x, z: msg.m.z, t: msg.m.t, whistled: false });
         break;
+      case Msg.Arc:
+        if (!replay && from !== this.net.id) this.view.arcs(msg.m.segs);
+        break;
+      case Msg.Blast: {
+        if (replay) break;
+        const b = msg.m;
+        this.view.blast(b.x, b.z, b.r);
+        if (now - this.sfxAt.blast > 90) {
+          this.sfxAt.blast = now;
+          this.audio.play("boom", this.volumeAt(b.x, b.z) * 0.45);
+        }
+        break;
+      }
+      case Msg.Sentry: {
+        if (replay) break;
+        const s = msg.m;
+        const [sx, sz] = sentryPos(s.i);
+        const v = this.sentries[s.i];
+        if (v) {
+          v.aim = Math.atan2(s.x - sx, -(s.z - sz));
+          v.fired = now;
+        }
+        this.view.tracer([sx, 1.55, sz], [s.x, s.y, s.z], WEAPONS[3]);
+        this.view.splash(s.x, s.y, s.z, 3);
+        if (now - this.sfxAt.sentry > 70) {
+          this.sfxAt.sentry = now;
+          this.audio.play("rifle", this.volumeAt(sx, sz) * 0.35);
+        }
+        break;
+      }
+      case Msg.Pick:
+        if (!replay && this.director) this.director.pick(msg.m.id, from, this.nameOf(from));
+        break;
+      case Msg.Picked:
+        if (!replay) this.onPicked(msg.m);
+        break;
+      case Msg.Surge:
+        if (!replay) {
+          this.hud.announce("The ground splits", `${msg.m.n} of them claw out of the earth around you`);
+          this.audio.play("wave");
+          this.audio.play("groan", 1);
+          this.shake = Math.min(1, this.shake + 0.6);
+        }
+        break;
+      case Msg.Win: {
+        this.victory = { at: at ?? Date.now(), names: msg.m.names, seen: replay };
+        this.world.won = true;
+        if (!replay) {
+          this.audio.play("clear");
+          this.audio.play("wave");
+          this.hud.victory(msg.m.total, msg.m.names);
+        }
+        break;
+      }
     }
+  }
+
+  private onKill(k: KillMsg, now: number): void {
+    const z = this.zviews.get(k.zid);
+    this.recentlyDead.set(k.zid, now);
+    if (z && !z.dying) {
+      z.dying = now;
+      z.hp = 0;
+      this.view.burstInk(z.x, z.z, ZOMBIES[z.kind]?.size ?? 1);
+    }
+    this.view.decal(k.x, k.z, 1, 0.9 + Math.random() * 0.8);
+    // The billion counter on every screen jumps at once, not at the next snapshot.
+    this.world.total += k.worth;
+    const gun = k.weapon < WEAPONS.length;
+    if (k.killer === this.net.id) {
+      this.me.kills += k.worth;
+      this.combo = { n: k.combo, t: now };
+      if (gun) this.hitMark = { t: now, head: k.head, kill: true };
+      if (now - this.sfxAt.kill > 45) {
+        this.sfxAt.kill = now;
+        this.audio.play("kill", gun ? 0.8 : 0.35);
+      }
+      if (gun || Math.random() < 0.3) {
+        const text = k.worth > 1 ? `+${money(k.reward)} · ${fmt(k.worth)}☠` : `+${money(k.reward)}`;
+        this.view.floater(k.x, 2.2, k.z, text, "#cfe8a0", gun);
+      }
+      if (k.combo > 0 && k.combo % 25 === 0) this.hud.feed(`<b>${k.combo} kill streak!</b> The pool pays +${Math.round((comboMul(k.combo) - 1) * 100)}% per kill`);
+    }
+    // The first brute of each wave makes the feed; after that they are routine.
+    if (z?.kind === ZKind.Brute && gun && k.killer !== NOBODY && this.bruteFeedWave !== this.world.wave) {
+      this.bruteFeedWave = this.world.wave;
+      const who = k.killer === this.net.id ? "You" : esc(this.nameOf(k.killer));
+      this.hud.feed(`<b>${who}</b> felled the first <b>brute</b> of the wave · <span class="hz-cash">+${money(k.reward)}</span>`);
+    }
+  }
+
+  private onPicked(p: PickedMsg): void {
+    const def = POWERS[p.kind];
+    if (!def) return;
+    this.world.pickups = this.world.pickups.filter((x) => Math.hypot(x.x - p.x, x.z - p.z) > 0.1);
+    const mine = p.by === this.net.id;
+    const who = mine ? "You" : esc(p.name);
+    this.view.light(p.x, 1.5, p.z, def.color, 16, 500);
+    this.view.burstInk(p.x, p.z, 0.6);
+    let sub: string = def.text;
+    if (p.kind === Power.Cash) sub = `+${money(p.amount)} for the pool`;
+    if (p.kind === Power.Nuke) {
+      sub = `${fmt(p.amount)} zombies gone`;
+      this.view.nuke();
+      this.shake = 1;
+      this.audio.play("boom", 1);
+    } else this.audio.play("revive", 0.8);
+    this.hud.announce(def.name, `${who} grabbed it · ${sub}`);
+    this.hud.feed(`<b style="color:${def.color}">${def.name}</b> · ${who} · ${sub}`);
   }
 
   private nameOf(id: number): string {
@@ -407,11 +550,12 @@ export class Game {
     this.snaps.push({ ...s, map: new Map(s.zombies.map((z) => [z.id, z])) });
     if (this.snaps.length > 12) this.snaps.shift();
     this.lastSnap = s;
-    this.applyWorld(s.run, s.phase, s.wave, s.phaseEnd, s.pool, s.left, s.upgrades);
+    this.applyWorld(s);
   }
 
   /** Take in the world state (from a snapshot or our own director) and react to changes. */
-  private applyWorld(run: number, phase: Phase, wave: number, phaseEnd: number, pool: number, left: number, upgrades: number[]): void {
+  private applyWorld(s: Omit<World, "upgrades"> & { upgrades: number[] }): void {
+    const { run, phase, wave, phaseEnd, pool, left, upgrades } = s;
     const w = this.world;
     const first = w.run === 0;
     if (!first && run !== w.run) {
@@ -423,26 +567,37 @@ export class Game {
       this.spent.clear();
       this.me.kills = 0;
       this.spawnMe();
-      this.hud.announce("A new stand begins", "Gather at the shredder. Spend the pool together.");
+      this.hud.announce("A new stand begins", s.ash ? `${s.ash} ash: everything is ×${fmt(ashMul(s.ash), 1)} from the start` : "Gather at the shredder. Spend the pool together.");
     } else if (!first && phase !== w.phase) {
       if (phase === Phase.Wave) {
-        this.hud.announce(`Wave ${wave}`, "They are coming out of the fog");
+        const worth = this.worthNow(wave, s.ash, upgrades);
+        this.hud.announce(`Wave ${wave}`, worth > 1 ? `Every body counts as ${fmt(worth)} of the billion` : "They are coming out of the fog");
         this.audio.play("wave");
       } else if (phase === Phase.Break && w.phase === Phase.Wave) {
         this.hud.announce(`Wave ${w.wave} held`, "The pool gets a bonus. Shop with B.");
         this.audio.play("clear");
         if (!this.me.alive) this.spawnMe();
       } else if (phase === Phase.Over) {
-        this.hud.announce("The camp has fallen", `You held out until wave ${wave}`);
         this.audio.play("down");
       }
     }
-    if (first) this.shownPool = pool;
+    if (first) {
+      this.shownPool = pool;
+      this.shownTotal = s.total;
+    }
     // A player who joins while everyone is down or between waves stands up.
     if (first && !this.me.alive && phase !== Phase.Wave) this.spawnMe();
-    const vigorBefore = w.upgrades[1];
-    Object.assign(w, { run, phase, wave, phaseEnd, pool, left, upgrades: [...upgrades] });
-    if (upgrades[1] > vigorBefore && this.me.alive) this.me.hp = Math.min(this.maxHp, this.me.hp + 25 * (upgrades[1] - vigorBefore));
+    const vigorBefore = w.upgrades[Up.Vigor];
+    Object.assign(w, {
+      run, phase, wave, phaseEnd, pool, left, total: s.total, ash: s.ash, won: s.won || w.won, buffs: [...s.buffs],
+      upgrades: [...upgrades], pickups: s.pickups,
+    });
+    if (upgrades[Up.Vigor] > vigorBefore && this.me.alive) this.me.hp = Math.min(this.maxHp, this.me.hp + 25 * (upgrades[Up.Vigor] - vigorBefore));
+  }
+
+  /** How many of the billion one body counts for at `wave`, as the host reckons it. */
+  worthNow(wave = this.world.wave, ash = this.world.ash, up = this.world.upgrades): number {
+    return Math.floor(worthAt(Math.max(1, wave)) * legionMul(up[Up.Legion]) * ashMul(ash));
   }
 
   private onBought(b: BoughtMsg, now: number): void {
@@ -567,7 +722,7 @@ export class Game {
     this.gun.id = id;
     this.gun.reloadEnd = 0;
     this.gun.spin = 0;
-    this.gun.swapEnd = now + 380 * handsMul(this.world.upgrades[2]);
+    this.gun.swapEnd = now + 380 * handsMul(this.world.upgrades[Up.Hands]);
     this.audio.play("swap");
   }
 
@@ -580,9 +735,9 @@ export class Game {
   reload(now: number): void {
     const g = this.gun;
     const w = this.weapon;
-    if (g.reloadEnd > now || g.ammo[g.id] >= w.mag || !this.me.alive) return;
+    if (g.reloadEnd > now || g.ammo[g.id] >= w.mag || !this.me.alive || this.buff(1) > 0) return;
     g.reloadStart = now;
-    g.reloadEnd = now + w.reload * handsMul(this.world.upgrades[2]);
+    g.reloadEnd = now + w.reload * handsMul(this.world.upgrades[Up.Hands]);
     g.spin = 0;
     this.audio.play("reload", 0.8);
   }
@@ -652,7 +807,8 @@ export class Game {
     }
     m.speed = Math.hypot(m.vx, m.vz);
     if (m.grounded) m.bob += m.speed * dt * 1.35;
-    if (now - m.lastHurt > 5000) m.hp = Math.min(this.maxHp, m.hp + 7 * dt);
+    if (now - m.lastHurt > 4000) m.hp = Math.min(this.maxHp, m.hp + regen(this.world.upgrades[Up.Vigor]) * dt);
+    this.grabPickups(now);
     m.hp = Math.min(m.hp, this.maxHp);
 
     // The trigger.
@@ -668,7 +824,9 @@ export class Game {
     if (!held || g.reloadEnd > now || g.swapEnd > now) return;
     if (w.spin && g.spin < w.spin) return;
     if (!w.auto && g.latch) return;
-    if (g.next < now - w.interval) g.next = now - w.interval;
+    const frenzy = this.buff(1) > 0;
+    const interval = w.interval * handsMul(this.world.upgrades[Up.Hands]) * (frenzy ? 0.5 : 1);
+    if (g.next < now - interval) g.next = now - interval;
     let shots = 0;
     while (g.next <= now && shots < 4) {
       if (g.ammo[g.id] <= 0) {
@@ -677,8 +835,8 @@ export class Game {
         this.reload(now);
         return;
       }
-      g.ammo[g.id]--;
-      g.next += w.interval;
+      if (!frenzy) g.ammo[g.id]--;
+      g.next += interval;
       g.latch = true;
       this.shoot(w, now);
       shots++;
@@ -687,7 +845,7 @@ export class Game {
     if (g.ammo[g.id] <= 0) this.reload(now);
   }
 
-  /** Fire one round (or one load of pellets) of `w`. */
+  /** Fire one round (or one load of pellets) of `w`, plus the extra rounds of split shot. */
   private shoot(w: Weapon, now: number): void {
     const m = this.me;
     const g = this.gun;
@@ -696,65 +854,151 @@ export class Game {
     const moving = m.speed > 1 ? 1.6 : 1;
     const air = m.grounded ? 1 : 2.2;
     const spread = w.spread * moving * air;
-    const mul = damageMul(this.world.upgrades[0]);
     const muzzle = this.view.muzzle();
     const dirs: { x: number; y: number; z: number; len: number }[] = [];
-    const hits = new Map<number, { damage: number; head: boolean; x: number; y: number; z: number }>();
+    const hits = new Map<number, Strike>();
+    const rounds = 1 + this.world.upgrades[Up.Split];
 
-    for (let p = 0; p < w.pellets; p++) {
-      const d = jitter(f, spread);
-      if (w.fire === Kind.Grenade) {
-        dirs.push({ ...d, len: 0 });
-        this.grenades.push({ x: eye[0] + d.x * 0.7, y: eye[1] + d.y * 0.7 - 0.1, z: eye[2] + d.z * 0.7, vx: d.x * 30, vy: d.y * 30 + 1.5, vz: d.z * 30, t: now, mine: true, weapon: w.id });
-        continue;
-      }
-      const wall = rayObstacles(eye[0], eye[1], eye[2], d.x, d.y, d.z, w.range);
-      const struck = this.rayZombies(eye, d, wall);
-      let len = wall;
-      let pierced = 0;
-      for (const s of struck) {
-        const falloff = s.t > w.range * 0.5 ? 1 - 0.5 * ((s.t - w.range * 0.5) / (w.range * 0.5)) : 1;
-        const head = s.head && w.fire !== Kind.Flame;
-        const dmg = w.damage * mul * (head ? 2 : 1) * falloff;
-        const prev = hits.get(s.z.id);
-        if (prev) {
-          prev.damage += dmg;
-          prev.head ||= head;
-        } else hits.set(s.z.id, { damage: dmg, head, x: eye[0] + d.x * s.t, y: eye[1] + d.y * s.t, z: eye[2] + d.z * s.t });
-        if (++pierced >= w.pierce) {
-          len = s.t;
-          break;
+    for (let r = 0; r < rounds; r++) {
+      // Extra rounds fan out to the sides: right, left, further right, further left.
+      const fan = r === 0 ? 0 : Math.ceil(r / 2) * (r % 2 ? 1 : -1) * 0.055;
+      const fr = fan ? turn(f, fan) : f;
+      for (let p = 0; p < w.pellets; p++) {
+        const d = jitter(fr, spread);
+        if (w.fire === Kind.Grenade) {
+          dirs.push({ ...d, len: 0 });
+          this.grenades.push({ x: eye[0] + d.x * 0.7, y: eye[1] + d.y * 0.7 - 0.1, z: eye[2] + d.z * 0.7, vx: d.x * 30, vy: d.y * 30 + 1.5, vz: d.z * 30, t: now, mine: true, weapon: w.id });
+          continue;
         }
+        const wall = rayObstacles(eye[0], eye[1], eye[2], d.x, d.y, d.z, w.range);
+        const struck = this.rayZombies(eye, d, wall);
+        let len = wall;
+        let pierced = 0;
+        for (const s of struck) {
+          const falloff = s.t > w.range * 0.5 ? 1 - 0.5 * ((s.t - w.range * 0.5) / (w.range * 0.5)) : 1;
+          const head = s.head && w.fire !== Kind.Flame;
+          this.strike(hits, s.z, w.damage * (head ? 2 : 1) * falloff, head ? HFlag.Head : 0, eye[0] + d.x * s.t, eye[1] + d.y * s.t, eye[2] + d.z * s.t);
+          if (++pierced >= w.pierce) {
+            len = s.t;
+            break;
+          }
+        }
+        dirs.push({ ...d, len });
+        if (w.fire === Kind.Flame) continue;
+        this.view.tracer(muzzle, [eye[0] + d.x * len, eye[1] + d.y * len, eye[2] + d.z * len], w);
+        if (len === wall && wall < w.range) this.view.dust(eye[0] + d.x * wall, eye[1] + d.y * wall, eye[2] + d.z * wall);
       }
-      dirs.push({ ...d, len });
-      if (w.fire === Kind.Flame) continue;
-      this.view.tracer(muzzle, [eye[0] + d.x * len, eye[1] + d.y * len, eye[2] + d.z * len], w);
-      if (len === wall && wall < w.range) this.view.dust(eye[0] + d.x * wall, eye[1] + d.y * wall, eye[2] + d.z * wall);
+      if (w.fire === Kind.Flame) this.view.flame(muzzle, fr, w.range, true);
     }
-    if (w.fire === Kind.Flame) this.view.flame(muzzle, f, w.range, true);
 
-    this.net.send(encodeShot({ weapon: w.id, t0: now, ox: eye[0], oy: eye[1], oz: eye[2], dirs }));
-    let anyHead = false;
-    for (const [zid, h] of hits) {
-      const hit = { zid, weapon: w.id, damage: Math.round(h.damage), head: h.head, x: h.x, y: h.y, z: h.z };
-      this.net.send(encodeHit(hit));
-      if (this.director) this.director.hit(zid, hit.damage, hit.head, this.net.id, w.id);
-      const z = this.zviews.get(zid);
-      if (z) z.flash = 1;
-      this.view.splash(h.x, h.y, h.z, w.fire === Kind.Flame ? 2 : 8);
-      if (w.fire !== Kind.Flame || Math.random() < 0.25) this.view.floater(h.x, h.y + 0.3, h.z, `${hit.damage}`, h.head ? "#ffd36b" : "#f4ead8", false);
-      anyHead ||= h.head;
-    }
-    if (hits.size) {
-      if (now - this.hitMark.t > 60 || !this.hitMark.kill) this.hitMark = { t: now, head: anyHead, kill: false };
-      this.audio.play(anyHead ? "head" : "hit", w.fire === Kind.Flame ? 0.3 : 0.9);
-    }
+    // Chain lightning jumps on from everything the shot struck (flames only now and then).
+    if (this.world.upgrades[Up.Chain] && hits.size && (w.fire !== Kind.Flame || Math.random() < 0.2)) this.chain(hits);
+
+    this.net.send(encodeShot({ weapon: w.id, t0: now, ox: eye[0], oy: eye[1], oz: eye[2], dirs: dirs.slice(0, 24) }));
+    this.report(hits, w, now);
     g.kick = Math.min(1.4, g.kick + 0.4 + w.recoil * 6);
     g.flash = 1;
     m.pitch = Math.min(1.45, m.pitch + w.recoil * (0.6 + Math.random() * 0.4));
     m.yaw += (Math.random() - 0.5) * w.recoil * 0.5;
     this.shake = Math.min(1, this.shake + w.recoil * 1.5);
     this.audio.play(w.sound as Sfx, 0.9);
+  }
+
+  /**
+   * Add `base` damage (before team upgrades) to zombie `z` in `hits`, rolling
+   * for a crit. Insta-kill turns any hit into a killing one.
+   */
+  private strike(hits: Map<number, Strike>, z: ZView, base: number, flags: number, x: number, y: number, zz: number): void {
+    const up = this.world.upgrades;
+    let dmg = base * damageMul(up[Up.Damage]) * ashMul(this.world.ash);
+    if (Math.random() < critChance(up[Up.Crit])) {
+      dmg *= 4;
+      flags |= HFlag.Crit;
+    }
+    if (this.buff(2) > 0) dmg = Math.max(dmg, (ZOMBIES[z.kind]?.hp(Math.max(1, this.world.wave)) ?? 1e9) * 4);
+    const prev = hits.get(z.id);
+    if (prev) {
+      prev.damage += dmg;
+      prev.flags |= flags;
+    } else hits.set(z.id, { zv: z, damage: dmg, flags, x, y, z: zz });
+  }
+
+  /** Chain lightning: each struck zombie arcs on to its nearest neighbours, one hop at a time. */
+  private chain(hits: Map<number, Strike>): void {
+    const hops = this.world.upgrades[Up.Chain];
+    const segs: number[][] = [];
+    const struck = new Set(hits.keys());
+    for (const h of [...hits.values()].slice(0, 6)) {
+      let from = h.zv;
+      let fy = h.y;
+      let dmg = h.damage * 0.5;
+      for (let i = 0; i < hops; i++) {
+        let best: ZView | null = null;
+        let bd = CHAIN_RANGE;
+        for (const z of this.zviews.values()) {
+          if (z.dying || struck.has(z.id)) continue;
+          const d = Math.hypot(z.x - from.x, z.z - from.z);
+          if (d < bd) {
+            bd = d;
+            best = z;
+          }
+        }
+        if (!best) break;
+        struck.add(best.id);
+        const by = 1.25 * (ZOMBIES[best.kind]?.size ?? 1);
+        segs.push([from.x, fy, from.z, best.x, by, best.z]);
+        // Chained damage is scaled already; strike() would scale it again.
+        const prev = hits.get(best.id);
+        if (prev) prev.damage += dmg;
+        else hits.set(best.id, { zv: best, damage: dmg, flags: HFlag.Chain, x: best.x, y: by, z: best.z });
+        from = best;
+        fy = by;
+        dmg *= 0.85;
+      }
+    }
+    if (!segs.length) return;
+    this.view.arcs(segs);
+    this.net.send(encodeArc({ segs: segs.slice(0, 40) }));
+    this.audio.play("rail", 0.35);
+  }
+
+  /** Report a shot's hits to the host and show them here. */
+  private report(hits: Map<number, Strike>, w: Weapon, now: number): void {
+    let anyHead = false;
+    let anyCrit = false;
+    const insta = this.buff(2) > 0;
+    for (const [zid, h] of hits) {
+      const hit = { zid, weapon: w.id, damage: Math.round(h.damage), flags: h.flags, x: h.x, y: h.y, z: h.z };
+      this.net.send(encodeHit(hit));
+      if (this.director) this.director.hit(zid, hit.damage, (h.flags & HFlag.Head) !== 0, this.net.id, w.id);
+      h.zv.flash = 1;
+      const crit = (h.flags & HFlag.Crit) !== 0;
+      const head = (h.flags & HFlag.Head) !== 0;
+      this.view.splash(h.x, h.y, h.z, w.fire === Kind.Flame ? 2 : crit ? 14 : 8);
+      if (w.fire !== Kind.Flame || crit || Math.random() < 0.25) {
+        const text = insta ? "✕" : crit ? `${fmt(hit.damage)}!` : fmt(hit.damage);
+        const color = insta ? POWERS[Power.Insta].color : crit ? "#ff6b5a" : head ? "#ffd36b" : h.flags & HFlag.Chain ? "#9fd8ff" : "#f4ead8";
+        this.view.floater(h.x, h.y + 0.3, h.z, text, color, crit);
+      }
+      anyHead ||= head;
+      anyCrit ||= crit;
+    }
+    if (hits.size) {
+      if (now - this.hitMark.t > 60 || !this.hitMark.kill) this.hitMark = { t: now, head: anyHead || anyCrit, kill: false };
+      this.audio.play(anyHead || anyCrit ? "head" : "hit", w.fire === Kind.Flame ? 0.3 : 0.9);
+    }
+  }
+
+  /** Walk over a power-up to grab it for the team. The host decides who got it. */
+  private grabPickups(now: number): void {
+    for (const p of this.world.pickups) {
+      if (Math.hypot(p.x - this.me.x, p.z - this.me.z) > 1.5) continue;
+      if (now - (this.picking.get(p.id) ?? 0) < 800) continue;
+      this.picking.set(p.id, now);
+      if (this.director) this.director.pick(p.id, this.net.id, this.ctx.name);
+      else this.net.send(encodePick(p.id), { to: this.net.host });
+    }
+    if (this.picking.size > 20) this.picking.clear();
   }
 
   /** Zombies along a ray, nearest first, up to distance `max`. */
@@ -855,24 +1099,15 @@ export class Game {
       if (!g.mine) continue;
       const w = WEAPONS[g.weapon];
       const blast = w.blast ?? 5;
-      const mul = damageMul(this.world.upgrades[0]);
-      let any = false;
+      const hits = new Map<number, Strike>();
       for (const z of this.zviews.values()) {
         if (z.dying) continue;
         const d = Math.hypot(z.x - g.x, z.z - g.z);
         if (d > blast + ZOMBIES[z.kind].r) continue;
-        const dmg = Math.round(w.damage * mul * (1 - (0.6 * Math.min(d, blast)) / blast));
-        const hit = { zid: z.id, weapon: w.id, damage: dmg, head: false, x: z.x, y: 1, z: z.z };
-        this.net.send(encodeHit(hit));
-        if (this.director) this.director.hit(z.id, dmg, false, this.net.id, w.id);
-        z.flash = 1;
-        this.view.floater(z.x, 2, z.z, `${dmg}`, "#ffb36b", false);
-        any = true;
+        this.strike(hits, z, w.damage * (1 - (0.6 * Math.min(d, blast)) / blast), 0, z.x, 1, z.z);
       }
-      if (any) {
-        this.hitMark = { t: now, head: false, kill: false };
-        this.audio.play("hit");
-      }
+      if (this.world.upgrades[Up.Chain] && hits.size) this.chain(hits);
+      this.report(hits, w, now);
     }
   }
 
@@ -908,7 +1143,10 @@ export class Game {
       this.upsertZombie(z.id, z.kind, z.x, z.z, z.yaw, z.hp / z.maxHp, z.swingAt > 0 || now - z.lastSwing < 250, now);
     }
     this.pruneZombies(live, now);
-    this.applyWorld(d.run, d.phase, d.wave, d.phaseEnd, d.pool, d.toSpawn + d.zombies.length, d.upgrades);
+    this.applyWorld({
+      run: d.run, phase: d.phase, wave: d.wave, phaseEnd: d.phaseEnd, pool: d.pool, left: d.toSpawn + d.zombies.length,
+      total: d.total, ash: d.ash, won: d.won, buffs: d.buffs, upgrades: d.upgrades, pickups: d.pickups,
+    });
   }
 
   private interpolate(now: number): void {
@@ -938,8 +1176,19 @@ export class Game {
     if (!v) {
       if (this.recentlyDead.has(id)) return;
       v = { id, kind, x, z, yaw, hp, attacking, attack: 0, phase: Math.random() * 6, seen: now, dying: 0, flash: 0 };
-      // Only the ones that walk out of the fog climb out of the earth.
-      if (Math.hypot(x, z) < 80) v.seen = now - 5000;
+      if (now - this.syncedAt < 2500) {
+        // Already up when we arrived.
+        v.seen = now - 5000;
+      } else if (Math.hypot(x - this.me.x, z - this.me.z) < 60) {
+        // A burrower breaking out of the ground nearby.
+        this.view.dust(x, 0.2, z);
+        this.view.burstInk(x, z, 0.5);
+        this.view.decal(x, z, 2, 1.6);
+        if (now - this.sfxAt.burrow > 400) {
+          this.sfxAt.burrow = now;
+          this.audio.play("groan", 0.5 + 0.5 * this.volumeAt(x, z));
+        }
+      }
       this.zviews.set(id, v);
     }
     if (v.dying) return;
@@ -1035,6 +1284,8 @@ export class Game {
     if (this.synced && now - this.lastSend >= SEND_INTERVAL) this.sendState(now);
     this.shownPool += (this.world.pool - this.shownPool) * Math.min(1, dt * 8);
     if (Math.abs(this.world.pool - this.shownPool) < 1) this.shownPool = this.world.pool;
+    this.shownTotal += (this.world.total - this.shownTotal) * Math.min(1, dt * 6);
+    if (Math.abs(this.world.total - this.shownTotal) < 1) this.shownTotal = this.world.total;
     this.gun.kick *= Math.pow(0.0008, dt);
     this.gun.flash = Math.max(0, this.gun.flash - dt * 14);
     this.shake *= Math.pow(0.02, dt);
@@ -1199,6 +1450,13 @@ function jitter(f: [number, number, number], s: number): { x: number; y: number;
   return { x: x / l, y: y / l, z: z / l };
 }
 
+/** `f` turned by `a` radians about the vertical axis. */
+function turn(f: [number, number, number], a: number): [number, number, number] {
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [f[0] * c - f[2] * s, f[1], f[0] * s + f[2] * c];
+}
+
 function raySphere(o: [number, number, number], d: { x: number; y: number; z: number }, cx: number, cy: number, cz: number, r: number): number {
   const ox = o[0] - cx;
   const oy = o[1] - cy;
@@ -1212,7 +1470,7 @@ function raySphere(o: [number, number, number], d: { x: number; y: number; z: nu
 }
 
 function roman(n: number): string {
-  return ["", "I", "II", "III", "IV", "V", "VI"][n] ?? String(n);
+  return ["", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][n] ?? String(n);
 }
 
 export function esc(s: string): string {

@@ -13,7 +13,7 @@ import {
   apply, clone, identity, invert, mul, perspective, program, rgb, rotateX, rotateY, rotateZ, scale, translate,
   type Mat4, type Program, type Vec3,
 } from "../arcana3d/gl";
-import { BOUND_R, EYE, Kind, LANTERNS, MAP, WEAPONS, ZOMBIES, mulberry32, type Weapon } from "./data";
+import { BOUND_R, EYE, Kind, LANTERNS, MAP, POWERS, Up, WEAPONS, ZOMBIES, mulberry32, sentryPos, type Weapon } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag } from "./wire";
 
@@ -363,6 +363,9 @@ uniform float uTime;
 uniform float uHurt;
 uniform float uLow;
 uniform float uDead;
+uniform float uFlash;
+uniform vec3 uTint;
+uniform float uTintK;
 uniform float uNear;
 uniform float uFar;
 in vec2 vUv;
@@ -401,6 +404,9 @@ void main() {
   col *= mix(0.62, 1.0, vig);
   float wound = smoothstep(0.25, 0.75, length(c)) * max(uHurt, uLow * (0.55 + 0.25 * sin(uTime * 0.006)));
   col = mix(col, vec3(0.45, 0.04, 0.08), wound * 0.75);
+  // Power-ups wash the edges of the screen in their colour; a nuke whites it out.
+  col = mix(col, col * 0.6 + uTint * 0.55, uTintK * smoothstep(0.3, 0.8, length(c)));
+  col = mix(col, vec3(1.0, 0.97, 0.9), uFlash);
   col += (hash(uv * 731.0 + fract(uTime * 0.001)) - 0.5) * 0.055;
   o = vec4(col, 1.0);
 }`;
@@ -574,6 +580,8 @@ export class View {
   private gunM: Mat4 = identity();
   private eyeV: Vec3 = [0, EYE, 0];
   private sway = { x: 0, y: 0, yaw: 0, pitch: 0 };
+  /** White-out from a nuke, 0..1. */
+  private flash = 0;
   private swap = 0;
   private roller = 0;
   private sun: Vec3;
@@ -978,7 +986,10 @@ export class View {
 
   /** Bills fly out of the shredder: the pool was spent. */
   shred(cost: number): void {
-    const n = Math.max(24, Math.min(160, Math.round(cost / 35)));
+    // Big spenders get a big burst, but a buying spree must not bury the screen in paper.
+    let paper = 0;
+    for (const p of this.particles) if (p.kind === 1) paper++;
+    const n = Math.min(Math.max(24, Math.min(160, Math.round(Math.log10(1 + cost) * 30))), Math.max(0, 320 - paper));
     for (let i = 0; i < n; i++) {
       this.emit({
         x: (Math.random() - 0.5) * 0.6, y: 2.1, z: (Math.random() - 0.5) * 0.4,
@@ -988,6 +999,74 @@ export class View {
       });
     }
     this.light(0, 2.4, 0, "#b8ff9a", 12, 600);
+  }
+
+  /** Chain lightning: jagged bolts between zombies. */
+  arcs(segs: number[][]): void {
+    const c = rgb("#9fd8ff");
+    for (const s of segs.slice(0, 40)) {
+      let a: Vec3 = [s[0], s[1], s[2]];
+      const n = 5;
+      for (let i = 1; i <= n; i++) {
+        const k = i / n;
+        const j = i === n ? 0 : 0.45;
+        const b: Vec3 = [
+          s[0] + (s[3] - s[0]) * k + (Math.random() - 0.5) * j,
+          s[1] + (s[4] - s[1]) * k + (Math.random() - 0.5) * j,
+          s[2] + (s[5] - s[2]) * k + (Math.random() - 0.5) * j,
+        ];
+        this.beams.push({ a, b, w: 0.07, c, age: 0, life: 0.16 });
+        a = b;
+      }
+      for (let i = 0; i < 5; i++) this.spark(s[3], s[4], s[5], c, 5, 0.25);
+    }
+    const last = segs[segs.length - 1];
+    if (last) this.light(last[3], last[4], last[5], "#9fd8ff", 10, 140);
+  }
+
+  /** A blast round: the body bursts in a ring of fire. */
+  blast(x: number, z: number, r: number): void {
+    const n = 18;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.3;
+      const sp = r * (3.2 + Math.random());
+      this.emit({
+        x, y: 0.6 + Math.random() * 0.6, z, vx: Math.cos(a) * sp, vy: 0.5 + Math.random(), vz: Math.sin(a) * sp,
+        life: 0.3 + Math.random() * 0.15, size: 0.35, grow: 1.4, c: Math.random() < 0.5 ? rgb("#ff6b3a") : rgb("#ffc46b"), a: 1, add: true, drag: 4,
+      });
+    }
+    for (let i = 0; i < 5; i++) {
+      this.emit({
+        x: x + (Math.random() - 0.5), y: 0.5 + Math.random(), z: z + (Math.random() - 0.5),
+        vx: (Math.random() - 0.5), vy: 1 + Math.random(), vz: (Math.random() - 0.5),
+        life: 1.2 + Math.random() * 0.6, size: 0.6, grow: 1.2, c: rgb("#3b3040"), a: 0.45, drag: 1.2, grav: -0.3,
+      });
+    }
+    this.light(x, 1.2, z, "#ff8a4a", r * 3, 220);
+    this.decal(x, z, 2, r * 0.8);
+  }
+
+  /** A nuke: the screen whites out. */
+  nuke(): void {
+    this.flash = 1;
+  }
+
+  private buffTint(now: number): { c: Vec3; k: number } {
+    const b = this.game.world.buffs;
+    // The power-up with the most time left colours the edges, pulsing as it runs out.
+    let best = -1;
+    let left = 0;
+    for (let i = 0; i < 3; i++) {
+      const l = b[i] - now;
+      if (l > left) {
+        left = l;
+        best = i;
+      }
+    }
+    if (best < 0) return { c: [0, 0, 0], k: 0 };
+    const color = POWERS[[1, 2, 4][best]].color;
+    const pulse = left < 3000 ? 0.5 + 0.5 * Math.sin(now / 90) : 1;
+    return { c: rgb(color), k: 0.35 * pulse };
   }
 
   // ---- the frame --------------------------------------------------------------------------
@@ -1022,6 +1101,8 @@ export class View {
     for (const z of game.zviews.values()) this.drawZombie(z, now);
     for (const s of game.survivors.values()) if (game.net.peers.has(s.id)) this.drawSurvivor(s);
     this.drawRollers(now, dt);
+    this.drawSentries(now);
+    this.drawPickups(now);
     if (me.alive) this.drawGun();
     for (const [x, z] of LANTERNS) {
       const f = 0.8 + 0.2 * Math.sin(now * 0.013 + x) * Math.sin(now * 0.007 + z);
@@ -1043,6 +1124,9 @@ export class View {
       lights.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
     }
     lights.push({ x: 0, y: 1.2, z: 1.2, r: 6, c: shade(rgb("#9fe08a"), 0.6 + (now - game.shredAt < 1500 ? 1.2 : 0)) });
+    for (const p of game.world.pickups.slice(0, 3)) {
+      lights.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
+    }
     const live = this.lights.filter((l) => l.until > now);
     live.sort((a, b) => dist2(a, this.eyeV) - dist2(b, this.eyeV));
     for (const l of live) {
@@ -1194,6 +1278,10 @@ export class View {
     gl.uniform1f(this.post.u("uHurt"), game.hurt);
     gl.uniform1f(this.post.u("uLow"), me.alive ? Math.max(0, 1 - me.hp / (game.maxHp * 0.35)) : 0);
     gl.uniform1f(this.post.u("uDead"), me.alive ? 0 : 1);
+    gl.uniform1f(this.post.u("uFlash"), this.flash);
+    const tint = this.buffTint(now);
+    gl.uniform3fv(this.post.u("uTint"), tint.c);
+    gl.uniform1f(this.post.u("uTintK"), tint.k);
     gl.uniform1f(this.post.u("uNear"), NEAR);
     gl.uniform1f(this.post.u("uFar"), FAR);
     gl.bindVertexArray(this.emptyVao);
@@ -1240,6 +1328,7 @@ export class View {
       if (this.beams[i].age >= this.beams[i].life) this.beams.splice(i, 1);
     }
     this.lights = this.lights.filter((l) => l.until > now);
+    this.flash = Math.max(0, this.flash - dt * 1.2);
     this.floaters = this.floaters.filter((f) => now - f.t0 < 1100);
   }
 
@@ -1376,6 +1465,53 @@ export class View {
     if (busy && Math.random() < 0.5) this.glows.push({ x: 0, y: 2.1, z: 0, s: 1.2, c: rgb("#b8ff9a"), a: 0.4 });
   }
 
+  /** The team's sentry turrets around the shredder. */
+  private drawSentries(now: number): void {
+    const n = Math.min(6, this.game.world.upgrades[Up.Sentry] ?? 0);
+    const metal = rgb("#3d4a52");
+    const brass = rgb("#c9a45c");
+    for (let i = 0; i < n; i++) {
+      const [x, z] = sentryPos(i);
+      const v = this.game.sentries[i];
+      const base = translate(identity(), x, 0, z);
+      for (let k = 0; k < 3; k++) {
+        const leg = rotateX(rotateY(clone(base), (k / 3) * Math.PI * 2), 0.45);
+        this.push(at(leg, 0, 0.45, 0, 0.07, 1.0, 0.07), rgb("#2a2420"));
+      }
+      const fired = now - v.fired;
+      const recoil = fired < 120 ? (1 - fired / 120) * 0.08 : 0;
+      const head = rotateY(translate(clone(base), 0, 1.3, 0), -v.aim);
+      this.push(at(head, 0, 0, 0, 0.42, 0.3, 0.52), metal);
+      this.push(at(head, 0, 0.17, 0, 0.44, 0.05, 0.54), brass);
+      this.push(at(head, 0, 0.02, -0.5 + recoil, 0.08, 0.08, 0.6), rgb("#1f2427"));
+      // A glowing eye; brighter while it is shooting.
+      const hot = fired < 400 ? 1 : 0.4;
+      this.push(at(head, 0.12, 0.05, -0.27, 0.08, 0.06, 0.02), rgb("#ff7a5a"), hot);
+      if (fired < 60) {
+        const mz = apply(head, 0, 0.02, -0.85);
+        this.glows.push({ x: mz[0], y: mz[1], z: mz[2], s: 0.35, c: rgb("#ffd27a"), a: 1 });
+      }
+      this.frameDecals.push({ x, z, size: 0.9, rot: 0, c: INK, a: 0.3, kind: 0, born: 0 });
+    }
+  }
+
+  /** Power-ups waiting on the field: a spinning token under a pillar of light. */
+  private drawPickups(now: number): void {
+    for (const p of this.game.world.pickups) {
+      const def = POWERS[p.kind];
+      if (!def) continue;
+      const c = rgb(def.color);
+      const y = 1.0 + Math.sin(now / 300 + p.id) * 0.15;
+      const m = rotateY(translate(identity(), p.x, y, p.z), now / 400 + p.id);
+      rotateZ(m, 0.6);
+      this.push(at(m, 0, 0, 0, 0.42, 0.42, 0.42), c, 0.9);
+      this.push(at(m, 0, 0, 0, 0.5, 0.12, 0.12), shade(c, 0.6), 0.4);
+      this.glows.push({ x: p.x, y, z: p.z, s: 1.1, c, a: 0.55 + 0.2 * Math.sin(now / 120) });
+      this.beams.push({ a: [p.x, 0, p.z], b: [p.x, 14, p.z], w: 0.18, c, age: 0, life: 0.02 });
+      this.frameDecals.push({ x: p.x, z: p.z, size: 1.1, rot: 0, c: shade(c, 0.4), a: 0.4, kind: 0, born: 0 });
+    }
+  }
+
   private updateGun(now: number, dt: number): void {
     const game = this.game;
     const g = game.gun;
@@ -1470,6 +1606,22 @@ export class View {
       }
       c.globalAlpha = 1;
     }
+
+    // Power-up names, so people know what to run for.
+    c.font = `700 ${12 * k}px ui-rounded, system-ui, sans-serif`;
+    for (const pu of game.world.pickups) {
+      const def = POWERS[pu.kind];
+      const p = def && this.project(pu.x, 2.1, pu.z);
+      if (!p) continue;
+      const d = Math.hypot(pu.x - this.eyeV[0], pu.z - this.eyeV[2]);
+      c.globalAlpha = Math.max(0.5, 1 - d / 90);
+      c.lineWidth = 3 * k;
+      c.strokeStyle = "rgba(20,10,24,0.8)";
+      c.strokeText(def.name, p[0], p[1]);
+      c.fillStyle = def.color;
+      c.fillText(def.name, p[0], p[1]);
+    }
+    c.globalAlpha = 1;
 
     // Damage numbers and cash.
     for (const f of this.floaters) {
@@ -1586,6 +1738,19 @@ export class View {
       c.fill();
     }
     c.globalAlpha = 1;
+    // Power-ups: a pulsing diamond.
+    for (const p of game.world.pickups) {
+      const [x, y] = toR(p.x, p.z);
+      const s = (4 + Math.sin(game.net.now() / 120)) * k;
+      c.fillStyle = POWERS[p.kind]?.color ?? "#fff";
+      c.beginPath();
+      c.moveTo(x, y - s);
+      c.lineTo(x + s, y);
+      c.lineTo(x, y + s);
+      c.lineTo(x - s, y);
+      c.closePath();
+      c.fill();
+    }
     for (const r of game.survivors.values()) {
       if (!game.net.peers.has(r.id)) continue;
       const [x, y] = toR(r.x, r.z);

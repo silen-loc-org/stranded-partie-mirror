@@ -16,8 +16,8 @@ export const SPAWN_R0 = 96;
 export const SPAWN_R1 = 118;
 export const START_POOL = 500;
 /** Seconds between waves (the shopping break). */
-export const BREAK_S = 22;
-export const FIRST_BREAK_S = 28;
+export const BREAK_S = 16;
+export const FIRST_BREAK_S = 20;
 export const OVER_S = 10;
 
 // ---- weapons -------------------------------------------------------------------
@@ -195,55 +195,188 @@ export const WEAPONS: Weapon[] = [
   },
 ];
 
+// ---- the goal and the numbers ---------------------------------------------------------
+//
+// Pale Horde is an incremental shooter. Zombies count for more the deeper the
+// waves go, everything scales exponentially, and the camp wins when the room
+// has put down one billion of them. Each fallen stand leaves ash that makes the
+// next stand stronger.
+
+/** Zombies the room must put down to win. */
+export const GOAL = 1e9;
+
+/** Health of the horde, relative to wave 1. */
+export const hpScale = (wave: number) => 1.45 ** Math.max(0, wave - 1);
+/** Money per kill, relative to wave 1. Upgrades compound on top, but not quite enough to outrun the horde forever. */
+export const cashScale = (wave: number) => 1.36 ** Math.max(0, wave - 1);
+/** How many zombies one body on the field stands for. */
+export const worthAt = (wave: number) => Math.max(1, Math.floor(1.4 ** Math.max(0, wave - 1)));
+/** Ash: every point is +10% damage, money and worth, forever. */
+export const ashMul = (ash: number) => 1 + 0.1 * ash;
+/** Ash a stand leaves behind when it falls at `wave`. */
+export const ashGain = (wave: number) => Math.floor((wave * wave) / 15);
+
 // ---- team upgrades and supplies (bought from the shared pool) ----------------------
 
 export const enum Item {
-  /** 0..8 are weapons. */
+  /** 0..8 are weapons, 20..29 team upgrades (20 + slot), 30.. supplies. */
   Damage = 20,
   Vigor = 21,
   Hands = 22,
   Bounty = 23,
+  Legion = 24,
+  Split = 25,
+  Chain = 26,
+  Blast = 27,
+  Sentry = 28,
+  Crit = 29,
   Revive = 30,
   Mortar = 31,
 }
 
-export interface Upgrade {
-  id: Item;
-  slot: number;
-  name: string;
-  blurb: string;
-  max: number;
-  price(level: number): number;
+export const enum Up {
+  Damage = 0,
+  Vigor = 1,
+  Hands = 2,
+  Bounty = 3,
+  Legion = 4,
+  Split = 5,
+  Chain = 6,
+  Blast = 7,
+  Sentry = 8,
+  Crit = 9,
 }
 
+export const UPGRADE_SLOTS = 10;
+
+export interface Upgrade {
+  id: Item;
+  slot: Up;
+  name: string;
+  /** A glyph for the shop card. */
+  glyph: string;
+  blurb: string;
+  /** Highest level (255 is as good as endless). */
+  max: number;
+  price(level: number): number;
+  /** What the upgrade does at `level`, in a few words. */
+  effect(level: number): string;
+}
+
+const r50 = (n: number) => (n < 1e6 ? Math.round(n / 50) * 50 : Math.round(n / 1e4) * 1e4);
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
 export const UPGRADES: Upgrade[] = [
-  { id: Item.Damage, slot: 0, name: "Hollow points", blurb: "+20% damage for everyone", max: 5, price: (l) => Math.round(900 * 1.75 ** l / 50) * 50 },
-  { id: Item.Vigor, slot: 1, name: "Thick skin", blurb: "+25 max health for everyone", max: 4, price: (l) => Math.round(800 * 1.8 ** l / 50) * 50 },
-  { id: Item.Hands, slot: 2, name: "Quick hands", blurb: "Reload and swap 15% faster", max: 3, price: (l) => Math.round(700 * 1.9 ** l / 50) * 50 },
-  { id: Item.Bounty, slot: 3, name: "Bounty", blurb: "+25% money for every kill", max: 4, price: (l) => Math.round(1000 * 2 ** l / 50) * 50 },
+  {
+    id: Item.Damage, slot: Up.Damage, name: "Hollow points", glyph: "✦", blurb: "Every gun in the camp hits harder.", max: 255,
+    price: (l) => r50(250 * 1.75 ** l), effect: (l) => `×${fmt(damageMul(l), 2)} damage`,
+  },
+  {
+    id: Item.Bounty, slot: Up.Bounty, name: "Bounty", glyph: "$", blurb: "Every kill pays more into the pool.", max: 255,
+    price: (l) => r50(400 * 2.2 ** l), effect: (l) => `×${fmt(bountyMul(l), 2)} money`,
+  },
+  {
+    id: Item.Legion, slot: Up.Legion, name: "Legion", glyph: "∞", blurb: "Each body you drop counts for more of the billion.", max: 255,
+    price: (l) => r50(1500 * 2.6 ** l), effect: (l) => `×${fmt(legionMul(l), 2)} zombies per kill`,
+  },
+  {
+    id: Item.Split, slot: Up.Split, name: "Split shot", glyph: "⋔", blurb: "Every trigger pull fires extra rounds.", max: 4,
+    price: (l) => r50(2500 * 9 ** l), effect: (l) => (l ? `+${l} round${l > 1 ? "s" : ""} per shot` : "one round per shot"),
+  },
+  {
+    id: Item.Chain, slot: Up.Chain, name: "Chain lightning", glyph: "ϟ", blurb: "Hits arc on to nearby zombies for half damage.", max: 6,
+    price: (l) => r50(2000 * 5.5 ** l), effect: (l) => (l ? `arcs to ${l} more` : "no arcs"),
+  },
+  {
+    id: Item.Blast, slot: Up.Blast, name: "Blast rounds", glyph: "✸", blurb: "Kills burst and tear into the crowd. Chain reactions happen.", max: 6,
+    price: (l) => r50(3000 * 5 ** l), effect: (l) => (l ? `${pct(blastFrac(l))} of max health, ${blastRadius(l).toFixed(1)} m` : "no bursts"),
+  },
+  {
+    id: Item.Sentry, slot: Up.Sentry, name: "Sentries", glyph: "⌖", blurb: "Turrets around the camp shoot on their own.", max: 6,
+    price: (l) => r50(1800 * 5.5 ** l), effect: (l) => (l ? `${l} sentr${l > 1 ? "ies" : "y"}` : "no sentries"),
+  },
+  {
+    id: Item.Crit, slot: Up.Crit, name: "Lucky strikes", glyph: "✧", blurb: "A chance for any hit to deal four times the damage.", max: 6,
+    price: (l) => r50(1200 * 5 ** l), effect: (l) => `${pct(critChance(l))} crit chance`,
+  },
+  {
+    id: Item.Hands, slot: Up.Hands, name: "Quick hands", glyph: "↻", blurb: "Everyone fires and reloads faster.", max: 10,
+    price: (l) => r50(500 * 2.6 ** l), effect: (l) => `${pct(1 / handsMul(l) - 1)} faster`,
+  },
+  {
+    id: Item.Vigor, slot: Up.Vigor, name: "Thick skin", glyph: "♥", blurb: "More health and faster healing for everyone.", max: 10,
+    price: (l) => r50(600 * 2.5 ** l), effect: (l) => `${maxHp(l)} health`,
+  },
 ];
 
 export interface Supply {
   id: Item;
   name: string;
+  glyph: string;
   blurb: string;
   price(wave: number): number;
 }
 
 export const SUPPLIES: Supply[] = [
-  { id: Item.Revive, name: "Second wind", blurb: "Bring back everyone who is down and heal the whole team", price: (w) => 600 + 150 * w },
-  { id: Item.Mortar, name: "Mortar strike", blurb: "Twelve shells rain onto the horde", price: (w) => 1200 + 100 * w },
+  { id: Item.Revive, name: "Second wind", glyph: "✚", blurb: "Bring back everyone who is down and heal the whole team.", price: (w) => r50(500 * cashScale(w)) },
+  { id: Item.Mortar, name: "Mortar strike", glyph: "☄", blurb: "Twelve shells rain onto the horde.", price: (w) => r50(900 * cashScale(w)) },
 ];
 
-export const damageMul = (lv: number) => 1 + 0.2 * lv;
+export const damageMul = (lv: number) => 1.25 ** lv;
 export const maxHp = (lv: number) => MAX_HP + 25 * lv;
-export const handsMul = (lv: number) => 0.85 ** lv;
-export const bountyMul = (lv: number) => 1 + 0.25 * lv;
+export const regen = (lv: number) => 7 + 3 * lv;
+export const handsMul = (lv: number) => 0.92 ** lv;
+export const bountyMul = (lv: number) => 1.25 ** lv;
+export const legionMul = (lv: number) => 1.3 ** lv;
+export const critChance = (lv: number) => 0.08 * lv;
+export const blastFrac = (lv: number) => 0.2 + 0.1 * lv;
+export const blastRadius = (lv: number) => 2.4 + 0.4 * lv;
+export const CHAIN_RANGE = 7;
+export const SENTRY_MS = 380;
+export const SENTRY_RANGE = 55;
+
+/** Where the sentries stand, in order of purchase. */
+export function sentryPos(i: number): [number, number] {
+  const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
+  return [Math.cos(a) * 4.6, Math.sin(a) * 4.6];
+}
 
 export function itemName(id: number): string {
   if (id < WEAPONS.length) return WEAPONS[id].name;
   return UPGRADES.find((u) => u.id === id)?.name ?? SUPPLIES.find((s) => s.id === id)?.name ?? "something";
 }
+
+// ---- power-ups that drop from the horde -------------------------------------------------
+
+export const enum Power {
+  Cash = 0,
+  Double = 1,
+  Frenzy = 2,
+  Nuke = 3,
+  Insta = 4,
+}
+
+export const POWERS = [
+  { name: "Cash bundle", text: "A fat bundle for the pool", color: "#cfe8a0", ms: 0 },
+  { name: "Double cash", text: "Every kill pays double", color: "#ffd36b", ms: 20000 },
+  { name: "Frenzy", text: "Fire twice as fast, never reload", color: "#ff6b5a", ms: 15000 },
+  { name: "Nuke", text: "Everything on the field drops dead", color: "#f6f2e4", ms: 0 },
+  { name: "Insta-kill", text: "Any hit kills", color: "#c18bff", ms: 12000 },
+];
+
+export const PICKUP_LIFE = 30000;
+
+export function rollPower(rnd: number): Power {
+  if (rnd < 0.34) return Power.Cash;
+  if (rnd < 0.56) return Power.Double;
+  if (rnd < 0.78) return Power.Frenzy;
+  if (rnd < 0.9) return Power.Insta;
+  return Power.Nuke;
+}
+
+/** Kills in quick succession build a combo that pays more. */
+export const COMBO_MS = 3000;
+export const comboMul = (combo: number) => 1 + Math.min(combo, 50) * 0.02;
 
 // ---- zombies ----------------------------------------------------------------------
 
@@ -272,21 +405,21 @@ export interface ZombieDef {
 
 export const ZOMBIES: ZombieDef[] = [
   {
-    name: "shambler", hp: (w) => 70 + 14 * (w - 1), speed: 2.3, damage: 12, reward: 40, size: 1, r: 0.45, lean: 0.22,
+    name: "shambler", hp: (w) => 70 * hpScale(w), speed: 2.3, damage: 12, reward: 40, size: 1, r: 0.45, lean: 0.22,
     skin: ["#d8d0bb", "#b9c2a4", "#c7b9a8", "#a8b59c"], cloth: ["#7c4434", "#394866", "#8a7440", "#4b5a4a", "#5e3d5a"], eyes: "#ff9248",
   },
   {
-    name: "runner", hp: (w) => 45 + 8 * (w - 1), speed: 5.2, damage: 8, reward: 60, size: 0.9, r: 0.4, lean: 0.55,
+    name: "runner", hp: (w) => 45 * hpScale(w), speed: 5.2, damage: 8, reward: 60, size: 0.9, r: 0.4, lean: 0.55,
     skin: ["#c9d4cf", "#b4c4c6"], cloth: ["#2d3f4c", "#3c2f45"], eyes: "#7ef0ff",
   },
   {
-    name: "brute", hp: (w) => 520 + 90 * (w - 1), speed: 1.8, damage: 32, reward: 320, size: 1.65, r: 0.8, lean: 0.3,
+    name: "brute", hp: (w) => 520 * hpScale(w), speed: 1.8, damage: 32, reward: 320, size: 1.65, r: 0.8, lean: 0.3,
     skin: ["#a99a8a", "#9aa18a"], cloth: ["#5a2a24", "#3a3424"], eyes: "#ff3b3b",
   },
 ];
 
 /** Far from any player the horde lopes across the field faster than it fights. */
-export const FAR_SPEED = 2.1;
+export const FAR_SPEED = 3;
 export const FAR_DIST = 34;
 export const REACH = 1.05;
 export const ATTACK_WINDUP = 420;
@@ -294,7 +427,7 @@ export const ATTACK_CD = 1150;
 
 /** How many zombies a wave sends, given the number of players. */
 export function waveSize(wave: number, players: number): number {
-  return Math.round((7 + 4 * wave + 0.25 * wave * wave) * (0.65 + 0.35 * Math.max(1, players)));
+  return Math.round(Math.min(7 + 4 * wave + 0.25 * wave * wave, 30 + 5 * wave) * (0.65 + 0.35 * Math.max(1, players)));
 }
 
 /** Most zombies on the field at once. */
@@ -308,7 +441,7 @@ export function pickKind(wave: number, n: number, rnd: number): ZKind {
   return ZKind.Shambler;
 }
 
-export const waveBonus = (wave: number) => 200 + 60 * wave;
+export const waveBonus = (wave: number) => Math.round((200 + 60 * wave) * cashScale(wave));
 
 // ---- the map ---------------------------------------------------------------------
 
@@ -367,7 +500,9 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     props.push({ kind: "lantern", x, z, rot: 0, s: 1 });
     obstacles.push({ x, z, r: 0.2, h: 2.6 });
   }
-  const crates: [number, number, number][] = [[3.2, -3.6, 0.3], [-3.8, 3.1, 1.1], [4.2, 3.4, 0.7], [-3.4, -4.1, 2.2]];
+  // Crates of cash between the shredder and the sandbags, with room to walk all
+  // the way round them: a pocket against the sandbags would be a hiding spot.
+  const crates: [number, number, number][] = [[2.6, -2.9, 0.3], [-3.0, 2.5, 1.1], [3.0, 2.4, 0.7], [-2.5, -3.0, 2.2]];
   for (const [x, z, rot] of crates) {
     props.push({ kind: "crate", x, z, rot, s: 1 });
     obstacles.push({ x, z, r: 0.75, h: 1 });
@@ -467,8 +602,22 @@ export function colorFor(uid: string): string {
   return `hsl(${h % 360}, 62%, 64%)`;
 }
 
+const SUFFIX = ["", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc"];
+
+/** A big number in three significant digits: 950, 12.4K, 3.05M, 1.00B. Small non-integers keep `digits` decimals. */
+export function fmt(n: number, digits = 0): string {
+  if (!Number.isFinite(n)) return "∞";
+  const a = Math.abs(n);
+  if (a < 1000) return digits && n % 1 ? n.toFixed(digits) : String(Math.floor(n));
+  const e = Math.min(SUFFIX.length - 1, Math.floor(Math.log10(a) / 3));
+  // Round down, so a counter never shows a milestone before it is reached.
+  const v = Math.abs(n) / 1000 ** e;
+  const t = v >= 100 ? Math.floor(v).toFixed(0) : v >= 10 ? (Math.floor(v * 10) / 10).toFixed(1) : (Math.floor(v * 100) / 100).toFixed(2);
+  return (n < 0 ? "-" : "") + t + SUFFIX[e];
+}
+
 export function money(n: number): string {
-  return `$${Math.floor(n).toLocaleString("en-US")}`;
+  return `$${fmt(n)}`;
 }
 
 /** Hit spheres of a zombie standing at (x, z) facing `yaw`: hips, chest and head. */

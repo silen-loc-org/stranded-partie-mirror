@@ -1,7 +1,8 @@
-// HTML overlay for Pale Horde: the shared pool, wave status, team, weapon,
-// the shredder shop, feed, chat, banners and the controls.
+// HTML overlay for Pale Horde: the billion counter, the shared pool, wave
+// status, power-ups, streaks, team, weapon, the shredder shop, feed, chat,
+// banners, the victory screen and the controls.
 
-import { Item, SUPPLIES, UPGRADES, WEAPONS, money } from "./data";
+import { COMBO_MS, GOAL, Item, POWERS, SUPPLIES, UPGRADES, Up, WEAPONS, ashMul, comboMul, damageMul, fmt, handsMul, money } from "./data";
 import { esc, type Game } from "./game";
 import { PFlag, Phase } from "./wire";
 
@@ -32,6 +33,13 @@ export class Hud {
   private slotKey = "";
   private lastPool = -1;
   private bannerTimer = 0;
+  private goalFill: HTMLElement;
+  private goalText: HTMLElement;
+  private goalSub: HTMLElement;
+  private buffs: HTMLElement;
+  private comboEl: HTMLElement;
+  private win: HTMLElement;
+  private buffKey = "";
 
   constructor(
     private game: Game,
@@ -48,6 +56,21 @@ export class Hud {
       <div class="hz-status">
         <div class="hz-wave"></div>
         <div class="hz-pool"><small>shared pool</small><b>$0</b></div>
+        <div class="hz-goal" title="The room wins when it has put down one billion zombies. The bar is logarithmic: each notch is a thousand times more.">
+          <div class="hz-goal-bar"><i></i><s style="left:33.33%"></s><s style="left:66.67%"></s></div>
+          <div class="hz-goal-text"><b>0</b><span></span></div>
+        </div>
+        <div class="hz-buffs"></div>
+      </div>
+      <div class="hz-combo"></div>
+      <div class="hz-victory">
+        <div class="hz-victory-card">
+          <small>The room has put down</small>
+          <h1>One billion</h1>
+          <p class="hz-victory-names"></p>
+          <p>The horde is not done with you, and the counter keeps going. Every stand from here is for the record.</p>
+          <button class="hz-btn hz-victory-close">Keep fighting</button>
+        </div>
       </div>
       <div class="hz-right">
         <div class="hz-panel hz-team"></div>
@@ -84,7 +107,7 @@ export class Hud {
       <div class="hz-pause">
         <div class="hz-pause-card">
           <h2>Pale Horde</h2>
-          <p>Click to take aim. The horde walks out of the fog beyond the standing stones. Hold the camp together.</p>
+          <p>Click to take aim. The horde walks out of the fog beyond the standing stones. Put down one billion of them, together.</p>
           <label>Mouse sensitivity <input type="range" class="hz-sens" min="0.0006" max="0.006" step="0.0002" /></label>
           <small>B shop · Enter chat · H controls · Esc frees the mouse</small>
         </div>
@@ -100,7 +123,10 @@ export class Hud {
           <dt>Enter</dt><dd>Chat</dd>
           <dt>M</dt><dd>Mute</dd>
         </dl>
-        <p>Kills pay into one shared pool. Anyone can spend it on weapons for themselves, on upgrades for the whole team, or on supplies. Between waves there is time to shop. If everyone is down, the stand is over and the next one starts from nothing.</p>
+        <p>The room wins at one billion kills. Deeper waves are tougher, but every body there counts for more of the billion and pays more.</p>
+        <p>Kills pay into one shared pool. Anyone can spend it on weapons for themselves, on upgrades for the whole team, or on supplies. Upgrades like split shot, chain lightning, blast rounds and sentries stack up into chaos.</p>
+        <p>Glowing power-ups drop from the horde: walk over them. Quick kills build a streak that pays more.</p>
+        <p>When everyone is down the stand falls, but it leaves <b>ash</b>: +10% damage, money and kill worth for every stand after, forever.</p>
       </div>`;
     root.appendChild(this.el);
     const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T;
@@ -124,6 +150,16 @@ export class Hud {
     this.shopPool = q(".hz-shop-pool");
     this.pause = q(".hz-pause");
     this.help = q(".hz-help");
+    this.goalFill = q(".hz-goal-bar i");
+    this.goalText = q(".hz-goal-text b");
+    this.goalSub = q(".hz-goal-text span");
+    this.buffs = q(".hz-buffs");
+    this.comboEl = q(".hz-combo");
+    this.win = q(".hz-victory");
+    q(".hz-victory-close").addEventListener("click", () => {
+      this.win.classList.remove("open");
+      game.requestLock();
+    });
 
     q(".hz-leave").addEventListener("click", () => game.ctx.exit());
     q(".hz-help-btn").addEventListener("click", () => this.toggleHelp());
@@ -206,6 +242,13 @@ export class Hud {
     this.bannerTimer = window.setTimeout(() => this.banner.classList.remove("show"), 3600);
   }
 
+  /** The room just reached the billion. */
+  victory(total: number, names: string): void {
+    this.win.querySelector(".hz-victory-names")!.textContent = `${fmt(total)} zombies · ${names}`;
+    this.win.classList.add("open");
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
   feed(html: string): void {
     const item = document.createElement("div");
     item.className = "hz-feed-item";
@@ -242,6 +285,21 @@ export class Hud {
       this.lastPool = shown;
       this.poolNum.textContent = money(shown);
     }
+    // The billion, on a log scale so early progress shows.
+    const total = game.shownTotal;
+    const frac = Math.min(1, Math.log10(1 + total) / Math.log10(GOAL));
+    this.goalFill.style.width = `${(frac * 100).toFixed(2)}%`;
+    this.goalText.textContent = `${fmt(total)} / 1B`;
+    this.el.classList.toggle("won", w.won);
+
+    // The streak, next to the crosshair.
+    const streak = game.combo.n >= 3 && now - game.combo.t < COMBO_MS;
+    this.comboEl.classList.toggle("on", streak);
+    if (streak) {
+      const left = 1 - (now - game.combo.t) / COMBO_MS;
+      this.comboEl.innerHTML = `<b>${game.combo.n}</b><small>streak · +${Math.round((comboMul(game.combo.n) - 1) * 100)}% cash</small><i style="width:${(left * 100).toFixed(0)}%"></i>`;
+    }
+
     const max = game.maxHp;
     this.hpBar.style.width = `${Math.max(0, (me.hp / max) * 100)}%`;
     this.hpBar.classList.toggle("low", me.hp < max * 0.35);
@@ -249,8 +307,11 @@ export class Hud {
     const g = game.gun;
     const wpn = game.weapon;
     const reloading = g.reloadEnd > now;
-    this.ammo.innerHTML = reloading ? `<span class="hz-reloading">reloading…</span>` : `<b>${g.ammo[g.id]}</b><small> / ${wpn.mag}</small>`;
-    this.pause.classList.toggle("open", !game.locked && !game.shopOpen && !game.typing);
+    const frenzy = game.buff(1) > 0;
+    this.ammo.innerHTML = reloading
+      ? `<span class="hz-reloading">reloading…</span>`
+      : frenzy ? `<b class="hz-frenzy">∞</b><small> frenzy</small>` : `<b>${g.ammo[g.id]}</b><small> / ${wpn.mag}</small>`;
+    this.pause.classList.toggle("open", !game.locked && !game.shopOpen && !game.typing && !this.win.classList.contains("open"));
 
     const slotKey = `${[...g.owned].join(",")}:${g.id}`;
     if (slotKey !== this.slotKey) {
@@ -272,6 +333,23 @@ export class Hud {
     else if (w.phase === Phase.Wave) this.wave.innerHTML = `<b>Wave ${w.wave}</b><span>${w.left} remain</span>`;
     else if (w.phase === Phase.Break) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave + 1}` : "First wave"} in ${secs}s</b><span>Shop with B</span>`;
     else this.wave.innerHTML = `<b>The camp has fallen</b><span>A new stand in ${secs}s</span>`;
+    const worth = game.worthNow(Math.max(1, w.wave));
+    this.goalSub.innerHTML = [
+      worth > 1 ? `<span title="How many of the billion each body counts for">☠ ×${fmt(worth)} per kill</span>` : "",
+      w.ash ? `<span class="hz-ash" title="Ash from fallen stands: +10% damage, money and kill worth each">✦ ${fmt(w.ash)} ash · ×${fmt(ashMul(w.ash), 1)}</span>` : "",
+      w.won ? `<span class="hz-won" title="This room has put down a billion zombies">★ won</span>` : "",
+    ].filter(Boolean).join(" · ");
+
+    // Power-ups running.
+    const running = ([0, 1, 2] as const).map((i) => ({ i, left: game.buff(i) })).filter((b) => b.left > 0);
+    const buffKey = running.map((b) => `${b.i}:${Math.ceil(b.left / 1000)}`).join(",");
+    if (buffKey !== this.buffKey) {
+      this.buffKey = buffKey;
+      this.buffs.innerHTML = running.map((b) => {
+        const def = POWERS[[1, 2, 4][b.i]];
+        return `<div class="hz-buff" style="--c:${def.color}"><b>${def.name}</b><span>${Math.ceil(b.left / 1000)}s</span></div>`;
+      }).join("");
+    }
 
     const rows = [
       { name: game.ctx.name, uid: game.ctx.uid, color: game.color, hp: me.hp, max, alive: me.alive, kills: me.kills, self: true },
@@ -284,13 +362,13 @@ export class Hud {
       rows.map((r) => {
         const spent = game.spent.get(r.uid)?.amount ?? 0;
         const hp = r.alive ? `<em><i style="width:${Math.max(0, Math.min(100, (r.hp / Math.max(1, r.max)) * 100))}%"></i></em>` : `<em class="down">down</em>`;
-        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${esc(r.name)}</td><td>${hp}</td><td title="kills">${r.kills}</td><td title="shredded from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
+        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${esc(r.name)}</td><td>${hp}</td><td title="zombies put down this stand">${fmt(r.kills)}</td><td title="shredded from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
       }).join("") +
       `</table>`;
     const best = [...game.records].sort((a, b) => b.wave - a.wave || b.kills - a.kills).slice(0, 4);
     this.records.innerHTML = best.length
-      ? `<h4>Longest stands</h4><table>${best.map((r) => `<tr><td>Wave ${r.wave}</td><td title="${esc(r.names)}">${esc(r.names)}</td></tr>`).join("")}</table>`
-      : `<h4>Longest stands</h4><p class="muted">No stand has fallen here yet.</p>`;
+      ? `<h4>Longest stands</h4><table>${best.map((r) => `<tr><td>Wave ${r.wave}</td><td>${fmt(r.kills)}☠</td><td title="${esc(r.names)}">${esc(r.names)}</td></tr>`).join("")}</table>`
+      : `<h4>Longest stands</h4><p class="muted">No stand has fallen here yet. Each one that falls leaves ash that makes the next stronger.</p>`;
 
     if (game.shopOpen) this.renderShop();
   }
@@ -299,15 +377,18 @@ export class Hud {
     const game = this.game;
     const w = game.world;
     const g = game.gun;
-    const key = [w.pool, w.wave, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
+    const key = [Math.round(w.pool), w.wave, w.phase, w.ash, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
     if (key === this.shopKey) return;
     this.shopKey = key;
     this.shopPool.innerHTML = `<small>shared pool</small><b>${money(w.pool)}</b>`;
     const pool = w.pool;
+    const mul = damageMul(w.upgrades[Up.Damage]) * ashMul(w.ash);
+    const rounds = 1 + w.upgrades[Up.Split];
     const weapons = WEAPONS.map((x) => {
       const owned = g.owned.has(x.id);
-      const rpm = Math.round(60000 / x.interval);
-      const dmg = x.pellets > 1 ? `${x.damage}×${x.pellets}` : `${x.damage}`;
+      const rpm = Math.round(60000 / (x.interval * handsMul(w.upgrades[Up.Hands])));
+      const pellets = x.pellets * rounds;
+      const dmg = pellets > 1 ? `${fmt(x.damage * mul)}×${pellets}` : `${fmt(x.damage * mul)}`;
       let action: string;
       if (x.id === g.id) action = `<span class="hz-tag">in hand</span>`;
       else if (owned) action = `<button class="hz-btn ghost" data-equip="${x.id}">Equip · ${x.id + 1}</button>`;
@@ -323,18 +404,25 @@ export class Hud {
       const lv = w.upgrades[u.slot] ?? 0;
       const maxed = lv >= u.max;
       const price = maxed ? 0 : u.price(lv);
-      const pips = Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? "on" : ""}"></i>`).join("");
-      return `<div class="hz-item">
-        <div class="hz-item-head"><b>${esc(u.name)}</b><span class="hz-pips">${pips}</span></div>
+      const level = u.max <= 6
+        ? `<span class="hz-pips">${Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? "on" : ""}"></i>`).join("")}</span>`
+        : `<span class="hz-lv">lv ${lv}${u.max < 255 ? `/${u.max}` : ""}</span>`;
+      const effect = maxed
+        ? `<b>${esc(u.effect(lv))}</b>`
+        : `${lv ? `<span>${esc(u.effect(lv))}</span> → ` : ""}<b>${esc(u.effect(lv + 1))}</b>`;
+      const afford = !maxed && price <= pool;
+      return `<div class="hz-item hz-up ${afford ? "afford" : ""} ${lv ? "has" : ""}">
+        <div class="hz-item-head"><span class="hz-glyph">${esc(u.glyph)}</span><b>${esc(u.name)}</b>${level}</div>
         <p>${esc(u.blurb)}</p>
-        ${maxed ? `<span class="hz-tag">maxed</span>` : `<button class="hz-btn" data-buy="${u.id}" ${price > pool ? "disabled" : ""}>${money(price)}</button>`}
+        <div class="hz-effect">${effect}</div>
+        ${maxed ? `<span class="hz-tag">maxed</span>` : `<button class="hz-btn" data-buy="${u.id}" ${afford ? "" : "disabled"}>${money(price)}</button>`}
       </div>`;
     }).join("");
     const supplies = SUPPLIES.map((s) => {
       const price = s.price(Math.max(1, w.wave));
       const useless = s.id === Item.Mortar && w.phase !== Phase.Wave;
       return `<div class="hz-item">
-        <div class="hz-item-head"><b>${esc(s.name)}</b></div>
+        <div class="hz-item-head"><span class="hz-glyph">${esc(s.glyph)}</span><b>${esc(s.name)}</b></div>
         <p>${esc(s.blurb)}</p>
         <button class="hz-btn" data-buy="${s.id}" ${price > pool || useless ? "disabled" : ""}>${money(price)}</button>
       </div>`;
@@ -344,8 +432,8 @@ export class Hud {
       ? spent.map((s) => `<li><span>${esc(s.name)}</span><b class="hz-cash">${money(s.amount)}</b></li>`).join("")
       : `<li class="muted">Nobody has spent anything this stand.</li>`;
     this.shopBody.innerHTML = `
+      <section><h3>Team upgrades <small>for everyone, they reset when the stand falls</small></h3><div class="hz-grid">${upgrades}</div></section>
       <section><h3>Weapons <small>for you</small></h3><div class="hz-grid">${weapons}</div></section>
-      <section><h3>Team upgrades <small>for everyone</small></h3><div class="hz-grid">${upgrades}</div></section>
       <div class="hz-shop-foot">
         <section><h3>Supplies</h3><div class="hz-grid two">${supplies}</div></section>
         <section class="hz-ledger"><h3>Shredded this stand</h3><ul>${ledger}</ul></section>

@@ -7,7 +7,7 @@ A tiny shell for real-time browser games with friends.
 - **Arcana**, the first game: a top-down arena where mages duel with spells and level up.
 - **Arcana 3D**: the same game drawn in 3D with WebGL2, with rooms of its own.
 - **Idea Board**: everyone pins short ideas to one big shared board in 3D, and anyone can copy them out.
-- **Pale Horde**: a co-op first-person shooter at dusk. Zombies walk out of the fog toward your camp, and every kill pays into one money pool the whole team spends.
+- **Pale Horde**: a co-op incremental first-person shooter at dusk. Zombies walk out of the fog toward your camp, every kill pays into one money pool the whole team spends, and the room wins when it has put down one billion of them.
 
 The web client is TypeScript with no runtime dependencies. It is bundled into one `index.html`, one JS file and one CSS file, and the server hosts them.
 
@@ -152,15 +152,40 @@ The 3D view is plain WebGL2 with no libraries (`gl.ts` has the matrix, shader an
 
 Pale Horde (`client/src/games/horde/`) is a co-op first-person shooter for up to 8 players. The horde climbs out of the earth 100 to 120 m away, beyond the ring of standing stones, and walks in through the fog toward the camp. Players can't leave the stones.
 
+The room wins when it has put down **one billion zombies**, counted across every stand. That takes an incremental-game loop: everything grows exponentially with the wave. Zombie health grows ×1.45 per wave, money per kill ×1.36, and how many of the billion each body counts for ×1.4. Upgrades compound on top, but each stand eventually hits a wall. The goal bar at the top is logarithmic, and the room keeps its count, ash and best wave in shared room state.
+
 - **Controls:** click to capture the mouse. Mouse to look, left button fires. WASD moves, Shift sprints, Space jumps. R (or right button) reloads, 1–9 or the wheel picks a weapon, Q swaps back. B or Tab opens the shop, Enter chats, M mutes, H shows the controls.
 - **The shared pool:** every kill pays into one pool for the whole camp: more for runners and brutes, a little extra for headshots, and a bonus for each wave held. Anyone can spend it at the Shredder, the machine in the middle of the camp. Bills fly out of it whenever someone buys. The shop sells:
   - Nine weapons, each for the buyer only: pistol, SMG, shotgun, rifle, flamethrower, marksman rifle, grenade launcher, minigun and railgun.
-  - Team upgrades for everyone: damage, max health, reload speed, and more money per kill.
-  - Supplies: Second wind revives everyone who is down, and Mortar strike shells the horde.
+  - Team upgrades for everyone. They reset when the stand falls.
+    - **Endless:** Hollow points (×1.25 damage per level), Bounty (×1.25 money) and Legion (×1.3 kill worth toward the billion).
+    - **Capped:**
+      - Split shot: up to four extra rounds fanned out per trigger pull.
+      - Chain lightning: hits arc on to up to six nearby zombies.
+      - Blast rounds: kills burst and damage their neighbours, so packs can go up in chain reactions.
+      - Sentries: up to six turrets around the shredder that shoot on their own.
+      - Lucky strikes: up to 48% chance of a 4× crit.
+      - Quick hands: fire, reload and swap faster.
+      - Thick skin: more health and faster healing.
+  - Supplies: Second wind revives everyone who is down, and Mortar strike shells the horde. Both scale with the wave.
 
   The shop also shows how much each player has shredded this stand.
-- **Waves:** each wave sends more zombies, scaled to the number of players. Shamblers come first, then runners from wave 2 and brutes from wave 4. Downed players get back up when the wave is held. When everyone is down, the stand is over. It goes into the room's record board, and a new stand starts from nothing.
-- **Netcode:** the relay still has no game logic. The room's host (the longest-connected player) runs the horde in `sim.ts`: spawning, movement, swings, kills and the pool. It broadcasts a world snapshot 12 times a second, and the others draw the zombies 150 ms in the past, interpolated. Each client hit-tests its own shots against the zombies it sees and sends HITs, which the host applies. Purchases go to the host as BUY and come back to everyone as BOUGHT. When the host leaves, the next host adopts the world from its last snapshot, so the wave carries on. Chat and the end of each stand are persisted.
+- **Waves:** each wave sends more zombies, scaled to the number of players, and their swings hit 10% harder per wave. Shamblers come first, then runners from wave 2 and brutes from wave 4. Downed players get back up when the wave is held. Three things keep the horde from just walking into the guns:
+  - Packs come from one side, then from two sides from wave 5 and three from wave 11, so someone has to watch your back.
+  - From wave 4, burrowers dig out of the ground 14 to 22 m from a random player.
+  - From wave 3, the last part of each wave is a surge: "The ground splits", and the zombies held back claw out of the earth in a ring 9 to 15 m around the team.
+
+  Inside the camp, zombies follow a flow field around the crates, sandbags and shredder, so there is nowhere to hide from them. The sandbag ring has four gaps they funnel through.
+- **Power-ups and streaks:** brutes often, and other zombies now and then, drop a glowing power-up under a pillar of light. It shows on the radar, and whoever walks over it grabs it for the team:
+  - Cash bundle
+  - Double cash (20 s)
+  - Frenzy (15 s): double fire rate and no reloading
+  - Insta-kill (12 s)
+  - Nuke: everything on the field drops dead
+
+  Kills in quick succession build a personal streak that pays up to +100% per kill.
+- **Ash:** when everyone is down, the stand falls. It goes into the room's record board, and a new stand starts with the starting pool and no upgrades. A stand that reached wave 4 or later leaves ash (wave² / 15). Each point of ash is +10% damage, money and kill worth in every later stand, so each attempt goes deeper than the one before.
+- **Netcode:** the relay still has no game logic. The room's host (the longest-connected player) runs the horde in `sim.ts`: spawning, movement, swings, kills and the pool. It broadcasts a world snapshot 12 times a second, and the others draw the zombies 150 ms in the past, interpolated. Each client hit-tests its own shots against the zombies it sees and sends HITs, which the host applies. The shooter also applies split shot, crits, chain lightning (shown to the others as ARC) and the frenzy and insta-kill power-ups. The host runs blast rounds, sentries, drops, streaks, surges (announced to everyone as SURGE) and the billion count, and saves the room's progress to shared room state every few seconds. Purchases go to the host as BUY and come back to everyone as BOUGHT. When the host leaves, the next host adopts the world from its last snapshot, so the wave carries on. Chat, the end of each stand and the victory are persisted.
 - **Look:** a painted dusk sky with three paper-cut mountain layers, mauve fog, toon-banded light and flat-shaded low-poly bodies. An outline pass draws ink lines where the depth jumps, and a post pass adds grain. Zombies burst into ink that stains the ground. Their glowing eyes grow with distance, so they read through the fog before the bodies do. Sounds are synthesised.
 - **Debugging:** add `?debug` to the URL to expose the game as `window.horde`.
 

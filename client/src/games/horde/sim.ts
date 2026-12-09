@@ -1,16 +1,21 @@
 // The host's director. The relay has no game logic, so the room's host (the
-// longest-connected player) runs the horde: waves, spawning, movement, attacks
-// and the shared money pool. It broadcasts the world as SNAP messages; the
-// others interpolate those. When the host leaves, the next host adopts the
-// world from its last snapshot and carries on.
+// longest-connected player) runs the horde: waves, spawning, movement, attacks,
+// the shared money pool, kill counting toward the billion, combos, power-up
+// drops, exploding kills, the sentries and ash. It broadcasts the world as SNAP
+// messages; the others interpolate those. When the host leaves, the next host
+// adopts the world from its last snapshot and carries on. The room's lasting
+// progress (kills, ash, best wave, victory) is kept in shared room state.
 
 import {
-  ATTACK_CD, ATTACK_WINDUP, BREAK_S, FAR_DIST, FAR_SPEED, FIRST_BREAK_S, Item, OVER_S, PLAYER_R, REACH,
-  SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES, UPGRADES, WEAPONS, ZKind, ZOMBIES, bountyMul, maxAlive, pickKind,
-  resolve, waveBonus, waveSize,
+  ATTACK_CD, ATTACK_WINDUP, MAP, type Obstacle, BREAK_S, COMBO_MS, FAR_DIST, FAR_SPEED, FIRST_BREAK_S, GOAL, Item, OVER_S, PICKUP_LIFE,
+  PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES, UPGRADES,
+  UPGRADE_SLOTS, Up, WEAPONS, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
+  comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, pickKind, resolve, rollPower, sentryPos, waveBonus,
+  waveSize, worthAt,
 } from "./data";
 import {
-  Phase, encodeAttack, encodeBought, encodeKill, encodeMortar, encodeSnap, encodeWipe, type BuyMsg, type SnapMsg,
+  NOBODY, Phase, encodeAttack, encodeSurge, encodeBlast, encodeBought, encodeKill, encodeMortar, encodePicked, encodeSentry,
+  encodeSnap, encodeWin, encodeWipe, type BuyMsg, type SnapMsg,
 } from "./wire";
 
 export interface Zombie {
@@ -29,6 +34,11 @@ export interface Zombie {
   target: number;
   /** A small per-zombie wobble so the horde does not march in lockstep. */
   wobble: number;
+  /** Which way it is walking around an obstacle (0 = not), when it last was, and its progress check. */
+  side: number;
+  blocked: number;
+  checkAt: number;
+  checkDist: number;
 }
 
 export interface Target {
@@ -39,17 +49,175 @@ export interface Target {
   name: string;
 }
 
+/** What outlives a stand, kept in the room's shared state. */
+export interface Saved {
+  total: number;
+  ash: number;
+  best: number;
+  won: boolean;
+}
+
 export interface HostIO {
   now(): number;
   /** Every player in the room, alive or down. */
   targets(): Target[];
   /** Event to everyone, by default including ourselves. */
   broadcast(data: Uint8Array, persist?: boolean, self?: boolean): void;
+  load(): Saved | null;
+  save(s: Saved): void;
+}
+
+interface Pickup {
+  id: number;
+  kind: Power;
+  x: number;
+  z: number;
+  until: number;
+}
+
+interface Blast {
+  x: number;
+  z: number;
+  r: number;
+  damage: number;
+  killer: number;
+}
+
+/** The obstacle in the way of a walker at (x, z) heading along (dx, dz), `dist` from its goal. */
+function blocker(x: number, z: number, dx: number, dz: number, dist: number, r: number): Obstacle | null {
+  const ux = dx / (dist || 1);
+  const uz = dz / (dist || 1);
+  const look = Math.min(dist, 3);
+  let best: Obstacle | null = null;
+  let bt = Infinity;
+  for (const o of MAP.obstacles) {
+    const ox = o.x - x;
+    const oz = o.z - z;
+    const t = ox * ux + oz * uz;
+    if (t <= 0 || t > look + o.r) continue;
+    const px = ox - ux * t;
+    const pz = oz - uz * t;
+    const clear = o.r + r + 0.15;
+    if (px * px + pz * pz < clear * clear && t < bt) {
+      bt = t;
+      best = o;
+    }
+  }
+  return best;
+}
+
+// ---- finding the way through the camp ----------------------------------------------
+//
+// The camp is cluttered (a broken ring of sandbags, crates, the shredder), and
+// greedy steering gets stuck on its concave walls. Within NAV_R of the middle,
+// zombies follow a flow field: a breadth-first search over a 0.5 m grid from
+// each player's cell, refreshed twice a second. Out in the field the obstacles
+// are single trees and rocks, and steering around them is enough.
+
+const NAV_R = 16;
+const CELL = 0.5;
+const NAV_N = (NAV_R * 2) / CELL;
+const NAV_BLOCKED = (() => {
+  const g = new Uint8Array(NAV_N * NAV_N);
+  for (let j = 0; j < NAV_N; j++) {
+    for (let i = 0; i < NAV_N; i++) {
+      const x = -NAV_R + (i + 0.5) * CELL;
+      const z = -NAV_R + (j + 0.5) * CELL;
+      for (const o of MAP.obstacles) {
+        if (Math.hypot(o.x - x, o.z - z) < o.r + 0.5) {
+          g[j * NAV_N + i] = 1;
+          break;
+        }
+      }
+    }
+  }
+  return g;
+})();
+
+function navCell(x: number, z: number): number {
+  const i = Math.floor((x + NAV_R) / CELL);
+  const j = Math.floor((z + NAV_R) / CELL);
+  if (i < 0 || j < 0 || i >= NAV_N || j >= NAV_N) return -1;
+  return j * NAV_N + i;
+}
+
+/** Steps from every cell to the cell at (x, z), walking around blocked cells (-1 = no way). */
+function navField(x: number, z: number): Int16Array {
+  const dist = new Int16Array(NAV_N * NAV_N).fill(-1);
+  // A player out in the field pulls the camp's zombies toward the nearest edge of the grid.
+  const edge = NAV_R - CELL / 2;
+  x = Math.max(-edge, Math.min(edge, x));
+  z = Math.max(-edge, Math.min(edge, z));
+  const start = navCell(x, z);
+  if (start < 0) return dist;
+  const queue = new Int32Array(NAV_N * NAV_N);
+  let head = 0;
+  let tail = 0;
+  dist[start] = 0;
+  queue[tail++] = start;
+  // A player pressed against the sandbags may stand in a blocked cell: every
+  // open cell within reach of them is a goal too.
+  const si = start % NAV_N;
+  const sj = (start - si) / NAV_N;
+  const k = Math.ceil(1.3 / CELL);
+  for (let j = Math.max(0, sj - k); j <= Math.min(NAV_N - 1, sj + k); j++) {
+    for (let i = Math.max(0, si - k); i <= Math.min(NAV_N - 1, si + k); i++) {
+      const c = j * NAV_N + i;
+      if (dist[c] >= 0 || NAV_BLOCKED[c]) continue;
+      if (Math.hypot(-NAV_R + (i + 0.5) * CELL - x, -NAV_R + (j + 0.5) * CELL - z) > 1.3) continue;
+      dist[c] = 0;
+      queue[tail++] = c;
+    }
+  }
+  while (head < tail) {
+    const c = queue[head++];
+    const i = c % NAV_N;
+    const j = (c - i) / NAV_N;
+    const d = dist[c] + 1;
+    if (i > 0 && dist[c - 1] < 0 && !NAV_BLOCKED[c - 1]) (dist[c - 1] = d), (queue[tail++] = c - 1);
+    if (i < NAV_N - 1 && dist[c + 1] < 0 && !NAV_BLOCKED[c + 1]) (dist[c + 1] = d), (queue[tail++] = c + 1);
+    if (j > 0 && dist[c - NAV_N] < 0 && !NAV_BLOCKED[c - NAV_N]) (dist[c - NAV_N] = d), (queue[tail++] = c - NAV_N);
+    if (j < NAV_N - 1 && dist[c + NAV_N] < 0 && !NAV_BLOCKED[c + NAV_N]) (dist[c + NAV_N] = d), (queue[tail++] = c + NAV_N);
+  }
+  return dist;
+}
+
+/** Direction (as an angle) down the flow field from (x, z), or null when the field cannot help. */
+function navStep(field: Int16Array, x: number, z: number): number | null {
+  const c = navCell(x, z);
+  if (c < 0) return null;
+  const i = c % NAV_N;
+  const j = (c - i) / NAV_N;
+  let best = field[c] >= 0 ? field[c] : 32767;
+  let bx = 0;
+  let bz = 0;
+  for (let dj = -1; dj <= 1; dj++) {
+    for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue;
+      const ni = i + di;
+      const nj = j + dj;
+      if (ni < 0 || nj < 0 || ni >= NAV_N || nj >= NAV_N) continue;
+      const d = field[nj * NAV_N + ni];
+      // Diagonals only when both sides are open, so nobody cuts a corner into a wall.
+      if (d < 0 || (di && dj && (NAV_BLOCKED[j * NAV_N + ni] || NAV_BLOCKED[nj * NAV_N + i]))) continue;
+      if (d < best) {
+        best = d;
+        bx = -NAV_R + (ni + 0.5) * CELL;
+        bz = -NAV_R + (nj + 0.5) * CELL;
+      }
+    }
+  }
+  if (best === 32767 || (bx === 0 && bz === 0)) return null;
+  return Math.atan2(bx - x, -(bz - z));
 }
 
 const SNAP_MS = 80;
-const MORTAR_DAMAGE = 420;
-const MORTAR_R = 6.5;
+const SAVE_MS = 4000;
+/** Weapon ids for kills that did not come from a gun. */
+export const W_MORTAR = 255;
+export const W_BLAST = 254;
+export const W_SENTRY = 253;
+export const W_NUKE = 252;
 
 export class Director {
   run = 1;
@@ -57,34 +225,64 @@ export class Director {
   wave = 0;
   phaseEnd = 0;
   pool = START_POOL;
-  upgrades = [0, 0, 0, 0];
+  upgrades: number[] = new Array(UPGRADE_SLOTS).fill(0);
   zombies: Zombie[] = [];
   toSpawn = 0;
+  /** Zombies counted this stand. */
   runKills = 0;
+  total = 0;
+  ash = 0;
+  best = 0;
+  won = false;
+  buffs: [number, number, number] = [0, 0, 0];
+  pickups: Pickup[] = [];
   private spawnedThisWave = 0;
+  /** Zombies held back for the wave's surge (0 = none, or it has happened). */
+  private surge = 0;
   private nextSpawn = 0;
   private nextId = 1;
+  private nextPickup = 1;
   private lastSnap = 0;
+  private lastSave = 0;
+  private dirty = false;
   private mortars: { x: number; z: number; t: number; owner: number }[] = [];
+  private blasts: Blast[] = [];
+  private combos = new Map<number, { n: number; last: number }>();
+  private sentryAt: number[] = [0, 0, 0, 0, 0, 0];
+  private nuking = false;
+  private fields = new Map<number, { at: number; x: number; z: number; f: Int16Array }>();
 
   constructor(private io: HostIO) {
     this.phaseEnd = io.now() + FIRST_BREAK_S * 1000;
+    const s = io.load();
+    if (s) {
+      this.total = s.total || 0;
+      this.ash = s.ash || 0;
+      this.best = s.best || 0;
+      this.won = !!s.won;
+    }
   }
 
   /** Take over from the previous host's last snapshot. */
   adopt(s: SnapMsg): void {
+    const now = this.io.now();
     this.run = s.run;
     this.phase = s.phase;
     this.wave = s.wave;
-    this.phaseEnd = Math.max(s.phaseEnd, this.io.now() + 3000);
+    this.phaseEnd = Math.max(s.phaseEnd, now + 3000);
     this.pool = s.pool;
-    this.upgrades = [0, 1, 2, 3].map((i) => s.upgrades[i] ?? 0);
-    const now = this.io.now();
+    this.upgrades = Array.from({ length: UPGRADE_SLOTS }, (_, i) => s.upgrades[i] ?? 0);
+    this.total = Math.max(this.total, s.total);
+    this.ash = Math.max(this.ash, s.ash);
+    this.won ||= s.won;
+    this.buffs = [...s.buffs];
+    this.pickups = s.pickups.map((p) => ({ ...p, kind: p.kind as Power, until: now + PICKUP_LIFE / 2 }));
+    this.nextPickup = Math.max(1, ...s.pickups.map((p) => p.id + 1));
     this.zombies = s.zombies.map((z) => {
       const max = ZOMBIES[z.kind]?.hp(Math.max(1, s.wave)) ?? 100;
       return {
         id: z.id, kind: z.kind as ZKind, x: z.x, z: z.z, yaw: z.yaw, hp: Math.max(1, z.hp * max), maxHp: max,
-        swingAt: 0, readyAt: now + 500, lastSwing: 0, target: 0, wobble: Math.random() * 6.28,
+        swingAt: 0, readyAt: now + 500, lastSwing: 0, target: 0, wobble: Math.random() * 6.28, side: 0, blocked: 0, checkAt: 0, checkDist: Infinity,
       };
     });
     this.toSpawn = Math.max(0, s.left - s.zombies.length);
@@ -95,23 +293,96 @@ export class Director {
     return this.zombies.find((z) => z.id === id);
   }
 
+  /** How many zombies one kill counts for right now. */
+  worth(): number {
+    return Math.floor(worthAt(Math.max(1, this.wave)) * legionMul(this.upgrades[Up.Legion]) * ashMul(this.ash));
+  }
+
   // ---- input from the players ----------------------------------------------------
 
-  /** A player's shot landed (their client did the hit test). */
+  /** A shot (or a blast, a sentry, a shell) landed. */
   hit(zid: number, damage: number, head: boolean, from: number, weapon: number): void {
     const z = this.zombie(zid);
-    if (!z || z.hp <= 0) return;
+    if (!z || z.hp <= 0 || !(damage > 0)) return;
     z.hp -= damage;
     if (z.hp <= 0) this.kill(z, from, head, weapon);
   }
 
   private kill(z: Zombie, killer: number, head: boolean, weapon: number): void {
+    const now = this.io.now();
     z.hp = 0;
     this.zombies.splice(this.zombies.indexOf(z), 1);
-    const reward = Math.round(ZOMBIES[z.kind].reward * bountyMul(this.upgrades[3]) * (head ? 1.25 : 1));
+    const worth = this.worth();
+    this.total += worth;
+    this.runKills += worth;
+    this.dirty = true;
+    let combo = 0;
+    if (killer !== NOBODY) {
+      const c = this.combos.get(killer) ?? { n: 0, last: 0 };
+      c.n = now - c.last < COMBO_MS ? c.n + 1 : 1;
+      c.last = now;
+      this.combos.set(killer, c);
+      combo = c.n;
+    }
+    const double = now < this.buffs[0] ? 2 : 1;
+    const reward = Math.round(
+      ZOMBIES[z.kind].reward * cashScale(this.wave) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash) * (head ? 1.25 : 1) * comboMul(combo) * double,
+    );
     this.pool += reward;
-    this.runKills++;
-    this.io.broadcast(encodeKill({ zid: z.id, killer, reward, head, weapon, x: z.x, z: z.z }));
+    this.io.broadcast(encodeKill({ zid: z.id, killer, reward, worth, head, weapon, combo, x: z.x, z: z.z }));
+
+    // Power-ups: brutes are generous, the rest now and then.
+    const chance = z.kind === ZKind.Brute ? 0.3 : 1 / 45;
+    if (!this.nuking && this.pickups.length < 4 && Math.random() < chance && Math.hypot(z.x, z.z) < 60) {
+      this.pickups.push({ id: this.nextPickup, kind: rollPower(Math.random()), x: z.x, z: z.z, until: now + PICKUP_LIFE });
+      this.nextPickup = (this.nextPickup + 1) & 0xffff || 1;
+    }
+    // Blast rounds: the body bursts and hurts its neighbours.
+    const bl = this.upgrades[Up.Blast];
+    if (bl > 0 && !this.nuking && this.blasts.length < 120) {
+      this.blasts.push({ x: z.x, z: z.z, r: blastRadius(bl), damage: z.maxHp * blastFrac(bl), killer });
+    }
+    if (!this.won && this.total >= GOAL) {
+      this.won = true;
+      const names = this.io.targets().map((t) => t.name).join(", ").slice(0, 200);
+      this.io.broadcast(encodeWin({ total: this.total, names }), true);
+      this.save(now);
+    }
+  }
+
+  /** Someone walked over a power-up. */
+  pick(id: number, by: number, name: string): void {
+    const i = this.pickups.findIndex((p) => p.id === id);
+    if (i < 0) return;
+    const p = this.pickups[i];
+    this.pickups.splice(i, 1);
+    const now = this.io.now();
+    let amount = 0;
+    switch (p.kind) {
+      case Power.Cash:
+        amount = Math.round(800 * cashScale(Math.max(1, this.wave)) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash));
+        this.pool += amount;
+        break;
+      case Power.Double:
+        this.buffs[0] = Math.max(now, this.buffs[0]) + POWERS[Power.Double].ms;
+        break;
+      case Power.Frenzy:
+        this.buffs[1] = Math.max(now, this.buffs[1]) + POWERS[Power.Frenzy].ms;
+        break;
+      case Power.Insta:
+        this.buffs[2] = Math.max(now, this.buffs[2]) + POWERS[Power.Insta].ms;
+        break;
+      case Power.Nuke:
+        amount = this.zombies.length;
+        break;
+    }
+    this.io.broadcast(encodePicked({ kind: p.kind, by, amount, name, x: p.x, z: p.z }));
+    if (p.kind === Power.Nuke) {
+      this.nuking = true;
+      for (const z of [...this.zombies]) this.kill(z, by, false, W_NUKE);
+      this.nuking = false;
+    }
+    this.snapshot(now);
   }
 
   /** Someone asked to spend from the shared pool. */
@@ -119,23 +390,21 @@ export class Director {
     const now = this.io.now();
     let cost = 0;
     let level = 0;
+    const up = UPGRADES.find((u) => u.id === b.item);
     if (b.item < WEAPONS.length) {
       cost = WEAPONS[b.item].price;
+    } else if (up) {
+      if (this.upgrades[up.slot] >= up.max) return;
+      cost = up.price(this.upgrades[up.slot]);
+      level = this.upgrades[up.slot] + 1;
     } else {
-      const up = UPGRADES.find((u) => u.id === b.item);
       const sup = SUPPLIES.find((s) => s.id === b.item);
-      if (up) {
-        if (this.upgrades[up.slot] >= up.max) return;
-        cost = up.price(this.upgrades[up.slot]);
-        level = this.upgrades[up.slot] + 1;
-      } else if (sup) {
-        cost = sup.price(Math.max(1, this.wave));
-        if (sup.id === Item.Mortar && !this.zombies.length) return;
-      } else return;
+      if (!sup) return;
+      cost = sup.price(Math.max(1, this.wave));
+      if (sup.id === Item.Mortar && !this.zombies.length) return;
     }
     if (cost > this.pool || this.phase === Phase.Over) return;
     this.pool -= cost;
-    const up = UPGRADES.find((u) => u.id === b.item);
     if (up) this.upgrades[up.slot] = level;
     if (b.item === Item.Mortar) this.callMortar(buyer, now);
     this.io.broadcast(encodeBought({ item: b.item, buyer, cost, pool: this.pool, level, name: b.name, uid: b.uid }));
@@ -171,11 +440,15 @@ export class Director {
           this.wipe(now, targets);
           break;
         }
-        this.spawn(now, players);
+        this.spawn(now, players, alive);
         if (this.toSpawn <= 0 && !this.zombies.length) {
-          this.pool += waveBonus(this.wave);
+          this.pool += waveBonus(this.wave) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash);
           this.phase = Phase.Break;
           this.phaseEnd = now + BREAK_S * 1000;
+          if (this.wave > this.best) {
+            this.best = this.wave;
+            this.dirty = true;
+          }
         }
         break;
       case Phase.Over:
@@ -189,47 +462,144 @@ export class Director {
       const m = this.mortars[i];
       if (now < m.t) continue;
       this.mortars.splice(i, 1);
+      const dmg = 560 * hpScale(Math.max(1, this.wave)) * ashMul(this.ash);
       for (const z of [...this.zombies]) {
         const d = Math.hypot(z.x - m.x, z.z - m.z);
-        if (d < MORTAR_R) this.hit(z.id, MORTAR_DAMAGE * (1 - (0.6 * d) / MORTAR_R), false, m.owner, 255);
+        if (d < 6.5) this.hit(z.id, dmg * (1 - (0.6 * d) / 6.5), false, m.owner, W_MORTAR);
       }
     }
 
+    // Blast rounds, a few per tick so chain reactions ripple outward.
+    for (let n = 0; n < 24 && this.blasts.length; n++) {
+      const b = this.blasts.shift()!;
+      this.io.broadcast(encodeBlast({ x: b.x, z: b.z, r: b.r }));
+      for (const z of [...this.zombies]) {
+        const d = Math.hypot(z.x - b.x, z.z - b.z);
+        if (d < b.r + ZOMBIES[z.kind].r) this.hit(z.id, b.damage * (1 - (0.5 * d) / b.r), false, b.killer, W_BLAST);
+      }
+    }
+
+    this.sentries(now);
+
+    for (let i = this.pickups.length - 1; i >= 0; i--) if (now > this.pickups[i].until) this.pickups.splice(i, 1);
+    for (const [k, c] of this.combos) if (now - c.last > COMBO_MS * 2) this.combos.delete(k);
+
     if (now - this.lastSnap >= SNAP_MS) this.snapshot(now);
+    if (this.dirty && now - this.lastSave >= SAVE_MS) this.save(now);
+  }
+
+  /** The flow field toward a player, refreshed when it is old and they have moved. */
+  private field(t: Target, now: number): Int16Array {
+    let f = this.fields.get(t.id);
+    if (!f || (now - f.at > 500 && Math.hypot(f.x - t.x, f.z - t.z) > CELL * 0.5)) {
+      f = { at: now, x: t.x, z: t.z, f: navField(t.x, t.z) };
+      this.fields.set(t.id, f);
+    }
+    return f.f;
+  }
+
+  private sentries(now: number): void {
+    const n = Math.min(6, this.upgrades[Up.Sentry]);
+    if (!n || !this.zombies.length) return;
+    const interval = SENTRY_MS * handsMul(this.upgrades[Up.Hands]) * (now < this.buffs[1] ? 0.5 : 1);
+    const damage = 35 * damageMul(this.upgrades[Up.Damage]) * ashMul(this.ash);
+    for (let i = 0; i < n; i++) {
+      if (now < this.sentryAt[i]) continue;
+      const [sx, sz] = sentryPos(i);
+      let best: Zombie | null = null;
+      let bd = SENTRY_RANGE;
+      for (const z of this.zombies) {
+        const d = Math.hypot(z.x - sx, z.z - sz);
+        if (d < bd) {
+          bd = d;
+          best = z;
+        }
+      }
+      if (!best) continue;
+      this.sentryAt[i] = now + interval * (0.85 + Math.random() * 0.3);
+      const s = ZOMBIES[best.kind].size;
+      this.io.broadcast(encodeSentry({ i, x: best.x, y: 1.2 * s, z: best.z }));
+      this.hit(best.id, now < this.buffs[2] ? best.hp + 1 : damage, false, NOBODY, W_SENTRY);
+    }
   }
 
   private startWave(now: number, players: number): void {
     this.wave++;
     this.phase = Phase.Wave;
     this.toSpawn = waveSize(this.wave, players);
+    // The last stretch of every wave from the third on bursts out of the ground all at once.
+    this.surge = this.wave >= 3 ? Math.max(4, Math.round(this.toSpawn * 0.15)) : 0;
     this.spawnedThisWave = 0;
     this.nextSpawn = now;
   }
 
-  private spawn(now: number, players: number): void {
-    if (this.toSpawn <= 0 || now < this.nextSpawn || this.zombies.length >= maxAlive(players)) return;
-    // Zombies come in small packs from one direction out of the fog.
-    const pack = Math.min(this.toSpawn, 2 + Math.floor(Math.random() * (2 + this.wave / 3)));
-    const a = Math.random() * Math.PI * 2;
+  private spawn(now: number, players: number, alive: Target[]): void {
+    if (this.toSpawn <= 0 || now < this.nextSpawn) return;
+    // The surge: once the rest of the wave is out and mostly dealt with, the
+    // held-back zombies claw out of the earth in a ring around everyone.
+    if (this.surge && this.toSpawn <= this.surge) {
+      if (this.zombies.length > Math.max(6, this.surge / 2) || !alive.length) return;
+      const n = this.toSpawn;
+      this.surge = 0;
+      this.io.broadcast(encodeSurge(n));
+      for (let i = 0; i < n; i++) {
+        const t = alive[i % alive.length];
+        const a = (i / n) * Math.PI * 2 * Math.max(1, alive.length) + Math.random() * 0.4;
+        const r = 9 + Math.random() * 6;
+        this.spawnPack(a, now, t.x + Math.cos(a) * r, t.z + Math.sin(a) * r, 1, 0.4);
+      }
+      return;
+    }
+    if (this.zombies.length >= maxAlive(players)) return;
+    // Zombies come in packs out of the fog. Later waves send packs from two,
+    // then three sides at once, so nobody can hold just one line.
+    const sides = 1 + (this.wave >= 5 ? 1 : 0) + (this.wave >= 11 ? 1 : 0);
+    const a0 = Math.random() * Math.PI * 2;
+    for (let s = 0; s < sides; s++) this.spawnPack(a0 + (s * Math.PI * 2) / sides + (Math.random() - 0.5) * 0.8, now);
+    // From wave 4, some packs claw their way out of the earth close to someone.
+    if (this.wave >= 4 && alive.length && this.toSpawn > 0 && Math.random() < Math.min(0.45, 0.15 + this.wave * 0.012)) {
+      const t = alive[Math.floor(Math.random() * alive.length)];
+      const a = Math.random() * Math.PI * 2;
+      const r = 14 + Math.random() * 8;
+      this.spawnPack(a, now, t.x + Math.cos(a) * r, t.z + Math.sin(a) * r, 2 + Math.floor(Math.random() * 2));
+    }
+    this.nextSpawn = now + Math.max(300, 1400 - this.wave * 60) * (0.6 + Math.random() * 0.8) * (sides > 1 ? 1.4 : 1);
+  }
+
+  /** A pack out of the fog in direction `a`, or (with `at`) one that bursts out of the ground there. */
+  private spawnPack(a: number, now: number, atX?: number, atZ?: number, size?: number, spread = 3): void {
+    // Never dip into the zombies held back for the surge (it zeroes `surge` before spawning them).
+    const pack = Math.min(this.toSpawn - this.surge, size ?? 2 + Math.floor(Math.random() * (2 + this.wave / 3)));
     for (let i = 0; i < pack; i++) {
       const kind = pickKind(this.wave, this.spawnedThisWave++, Math.random());
       const def = ZOMBIES[kind];
       const r = SPAWN_R0 + Math.random() * (SPAWN_R1 - SPAWN_R0);
       const aa = a + (Math.random() - 0.5) * 0.25;
+      let x = Math.cos(aa) * r;
+      let zz = Math.sin(aa) * r;
+      if (atX !== undefined && atZ !== undefined) {
+        x = atX + (Math.random() - 0.5) * spread;
+        zz = atZ + (Math.random() - 0.5) * spread;
+        // Never inside the sandbag ring.
+        const d = Math.hypot(x, zz);
+        if (d < 10) {
+          x *= 10 / (d || 1);
+          zz *= 10 / (d || 1);
+        }
+      }
       const z: Zombie = {
-        id: this.nextId, kind, x: Math.cos(aa) * r, z: Math.sin(aa) * r, yaw: 0, hp: def.hp(this.wave), maxHp: def.hp(this.wave),
-        swingAt: 0, readyAt: now, lastSwing: 0, target: 0, wobble: Math.random() * 6.28,
+        id: this.nextId, kind, x, z: zz, yaw: 0, hp: def.hp(this.wave), maxHp: def.hp(this.wave),
+        swingAt: 0, readyAt: now, lastSwing: 0, target: 0, wobble: Math.random() * 6.28, side: 0, blocked: 0, checkAt: 0, checkDist: Infinity,
       };
       this.nextId = (this.nextId + 1) & 0xffff || 1;
       resolve(z, def.r);
       this.zombies.push(z);
       this.toSpawn--;
     }
-    this.nextSpawn = now + Math.max(350, 1500 - this.wave * 60) * (0.6 + Math.random() * 0.8);
   }
 
   private move(now: number, dt: number, alive: Target[]): void {
-    const speedScale = Math.min(1.35, 1 + 0.025 * (this.wave - 1));
+    const speedScale = Math.min(1.35, 1 + 0.02 * (this.wave - 1));
     const zs = this.zombies;
     for (const z of zs) {
       const def = ZOMBIES[z.kind];
@@ -263,7 +633,8 @@ export class Director {
           z.lastSwing = now;
           z.readyAt = now + ATTACK_CD;
           if (target && best < reach * 1.35) {
-            this.io.broadcast(encodeAttack({ zid: z.id, target: target.id, damage: Math.min(255, Math.round(def.damage * (1 + 0.04 * (this.wave - 1)))) }));
+            const dmg = Math.min(255, Math.round(def.damage * (1 + 0.1 * (this.wave - 1))));
+            this.io.broadcast(encodeAttack({ zid: z.id, target: target.id, damage: dmg }));
           }
         }
         continue;
@@ -274,11 +645,34 @@ export class Director {
         continue;
       }
       if (best > (target ? reach * 0.8 : 3)) {
-        const far = best > FAR_DIST ? FAR_SPEED : 1;
-        const sp = def.speed * speedScale * far * dt;
+        // Lurch in fast from the fog, but walk once in the camp: a long stride
+        // there would overshoot the flow field into a wall.
+        const inCamp = Math.hypot(z.x, z.z) < NAV_R + 2;
+        const far = best > FAR_DIST && !inCamp ? FAR_SPEED : 1;
+        const sp = Math.min(inCamp ? CELL * 0.6 : Infinity, def.speed * speedScale * far * dt);
         // Weave a little so packs spread out on the way in.
         const weave = Math.sin(now / 900 + z.wobble) * (best > 12 ? 0.45 : 0.1);
-        const dirA = Math.atan2(dx, -dz) + weave;
+        let dirA = Math.atan2(dx, -dz) + weave;
+        // In the camp, follow the flow field toward the target; out in the field, walk around trees and rocks.
+        const field = target && best > 1.5 && Math.hypot(z.x, z.z) < NAV_R - 1 ? this.field(target, now) : null;
+        const step = field ? navStep(field, z.x, z.z) : null;
+        const o = step === null && Math.hypot(z.x, z.z) < 60 ? blocker(z.x, z.z, dx, dz, best, def.r) : null;
+        if (step !== null) dirA = step;
+        if (o) {
+          const oa = Math.atan2(o.x - z.x, -(o.z - z.z));
+          if (!z.side) {
+            const off = Math.atan2(Math.sin(dirA - oa), Math.cos(dirA - oa));
+            z.side = off >= 0 ? 1 : -1;
+          }
+          dirA = oa + z.side * Math.PI * 0.5;
+          z.blocked = now;
+        } else if (now - z.blocked > 1500) z.side = 0;
+        // Still not getting closer after a while: try the other way round.
+        if (now >= z.checkAt) {
+          if (z.side && best > z.checkDist - 0.6) z.side = -z.side;
+          z.checkAt = now + 3000;
+          z.checkDist = best;
+        }
         z.x += Math.sin(dirA) * sp;
         z.z -= Math.cos(dirA) * sp;
         let da = dirA - z.yaw;
@@ -314,21 +708,34 @@ export class Director {
   private wipe(now: number, targets: Target[]): void {
     this.phase = Phase.Over;
     this.phaseEnd = now + OVER_S * 1000;
+    const gain = ashGain(this.wave);
+    this.ash += gain;
+    this.best = Math.max(this.best, this.wave - 1);
     const names = targets.map((t) => t.name).join(", ").slice(0, 200);
-    this.io.broadcast(encodeWipe({ wave: this.wave, kills: this.runKills, names }), true);
+    this.io.broadcast(encodeWipe({ wave: this.wave, kills: this.runKills, ash: gain, names }), true);
+    this.save(now);
   }
 
   private reset(now: number): void {
     this.run = (this.run + 1) & 0xffff || 1;
     this.wave = 0;
     this.pool = START_POOL;
-    this.upgrades = [0, 0, 0, 0];
+    this.upgrades = new Array(UPGRADE_SLOTS).fill(0);
     this.zombies = [];
     this.mortars = [];
+    this.blasts = [];
+    this.pickups = [];
+    this.buffs = [0, 0, 0];
     this.toSpawn = 0;
     this.runKills = 0;
     this.phase = Phase.Break;
     this.phaseEnd = now + FIRST_BREAK_S * 1000;
+  }
+
+  private save(now: number): void {
+    this.lastSave = now;
+    this.dirty = false;
+    this.io.save({ total: this.total, ash: this.ash, best: this.best, won: this.won });
   }
 
   snapshot(now: number): void {
@@ -339,7 +746,8 @@ export class Director {
   snap(now: number): SnapMsg {
     return {
       t: now, run: this.run, phase: this.phase, wave: this.wave, phaseEnd: this.phaseEnd, pool: this.pool,
-      left: this.toSpawn + this.zombies.length, upgrades: this.upgrades,
+      left: this.toSpawn + this.zombies.length, total: this.total, ash: this.ash, won: this.won, buffs: this.buffs,
+      upgrades: this.upgrades, pickups: this.pickups.map((p) => ({ id: p.id, kind: p.kind, x: p.x, z: p.z })),
       zombies: this.zombies.map((z) => ({
         id: z.id, kind: z.kind, x: z.x, z: z.z, yaw: z.yaw, hp: z.hp / z.maxHp, attacking: z.swingAt > 0 || now - z.lastSwing < 250,
       })),

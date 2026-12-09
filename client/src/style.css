@@ -2449,3 +2449,235 @@ body[data-view="game"] .toast.show {
     grid-template-columns: 1fr;
   }
 }
+
+/* Pale Horde: the billion, power-ups, streaks, the victory and the upgrade cards. */
+.hz-goal {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  margin-top: 4px;
+  width: min(360px, 70vw);
+  pointer-events: auto;
+}
+
+.hz-goal-bar {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  background: var(--hz-ink);
+  border: 1px solid var(--hz-line);
+}
+
+.hz-goal-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, #8e2c3a, var(--hz-dusk) 60%, #ffd36b);
+  box-shadow: 0 0 10px rgba(229, 154, 122, 0.6);
+  transition: width 0.3s ease;
+}
+
+.hz-goal-bar s {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--hz-line);
+}
+
+.hz-goal-text {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px 10px;
+  font-size: 11px;
+  color: var(--hz-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-goal-text b {
+  font-family: var(--hz-serif);
+  font-size: 15px;
+  color: var(--hz-cream);
+  letter-spacing: 0.04em;
+}
+
+.hz-ash {
+  color: #d9b8ff;
+}
+
+.hz-won {
+  color: #ffd36b;
+}
+
+.hz-hud.won .hz-goal-bar i {
+  background: linear-gradient(90deg, #ffd36b, #fff3c4);
+}
+
+.hz-buffs {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.hz-buff {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 3px 10px;
+  background: var(--hz-ink);
+  border: 1px solid var(--c);
+  color: var(--c);
+  font-size: 12px;
+  box-shadow: 0 0 12px color-mix(in srgb, var(--c) 40%, transparent);
+  animation: hz-slide 0.25s ease;
+}
+
+.hz-buff span {
+  color: var(--hz-cream);
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-combo {
+  position: absolute;
+  left: calc(50% + 46px);
+  top: calc(50% + 18px);
+  display: grid;
+  gap: 1px;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  text-shadow: 0 1px 3px #000;
+}
+
+.hz-combo.on {
+  opacity: 1;
+}
+
+.hz-combo b {
+  font-family: var(--hz-serif);
+  font-size: 26px;
+  line-height: 1;
+  color: #ffd36b;
+}
+
+.hz-combo small {
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--hz-cream);
+}
+
+.hz-combo i {
+  height: 2px;
+  background: #ffd36b;
+}
+
+.hz-frenzy {
+  color: var(--hz-blood);
+}
+
+.hz-victory {
+  position: absolute;
+  inset: 0;
+  display: none;
+  place-items: center;
+  background: radial-gradient(circle, rgba(255, 211, 107, 0.18), rgba(18, 10, 22, 0.82) 70%);
+  pointer-events: auto;
+  z-index: 5;
+}
+
+.hz-victory.open {
+  display: grid;
+}
+
+.hz-victory-card {
+  text-align: center;
+  max-width: 520px;
+  padding: 24px;
+  animation: hz-slide 0.6s ease;
+}
+
+.hz-victory-card small {
+  text-transform: uppercase;
+  letter-spacing: 0.3em;
+  color: var(--hz-dim);
+}
+
+.hz-victory-card h1 {
+  margin: 6px 0;
+  font-family: var(--hz-serif);
+  font-size: clamp(40px, 9vw, 84px);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #ffd36b;
+  text-shadow: 0 0 30px rgba(255, 211, 107, 0.5);
+}
+
+.hz-victory-card p {
+  color: var(--hz-cream);
+}
+
+.hz-victory-names {
+  font-family: var(--hz-serif);
+  font-size: 17px;
+}
+
+.hz-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 1px solid var(--hz-line);
+  color: var(--hz-dusk);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.hz-item-head .hz-glyph + b {
+  margin-right: auto;
+}
+
+.hz-up.has .hz-glyph {
+  border-color: var(--hz-dusk);
+  background: rgba(229, 154, 122, 0.12);
+}
+
+.hz-up.afford {
+  border-color: rgba(207, 232, 160, 0.4);
+}
+
+.hz-lv {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--hz-cash);
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-effect {
+  font-size: 12px;
+  color: var(--hz-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.hz-effect b {
+  color: var(--hz-cream);
+  font-weight: 600;
+}
+
+.hz-up .hz-item-head {
+  align-items: center;
+}
+
+.hz-up .hz-pips,
+.hz-lv {
+  flex: none;
+  white-space: nowrap;
+}
+
+.hz-up .hz-pips i {
+  width: 7px;
+  height: 7px;
+}

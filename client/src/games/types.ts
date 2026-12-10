@@ -22,6 +22,12 @@ export interface GameModule {
   maxPlayers: number;
   /** The game's signature CSS colour. The wabi-sabi dashboard keeps to its own muted palette and does not use it. */
   accent: string;
+  /** Shelf the dashboard files the game under, for its genre filter and grouping. */
+  genre: string;
+  /** Extra words the dashboard search should find the game by (not shown). */
+  keywords?: string;
+  /** URL of a screenshot (import the image file; the bundler gives its URL). Shown on the game's tile. */
+  screenshot: string;
   controls: [string, string][];
   /** Start the game. It must subscribe to `ctx.net` before returning (the shell joins right after). Returns a cleanup function. */
   mount(ctx: GameContext): () => void;

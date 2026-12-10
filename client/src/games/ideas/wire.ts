@@ -1,6 +1,6 @@
 // Idea Board's message formats on top of the relay. The first payload byte is the type.
 //
-// Persisted (room history, replayed to late joiners): IDEA, REMOVE.
+// Persisted (room history, replayed to late joiners): IDEA, REMOVE, VOTE.
 // Ephemeral (live only): TYPING.
 // Persisted events carry uids and names because peer ids do not survive reconnects.
 
@@ -10,6 +10,7 @@ export const enum Msg {
   Idea = 1,
   Remove = 2,
   Typing = 3,
+  Vote = 4,
 }
 
 /** Longest idea, in characters. Keeps every note readable at one size. */
@@ -32,12 +33,21 @@ export interface RemoveMsg {
   uid: string;
 }
 
+/** An upvote on an idea, or taking one back (`up` false). One vote per uid per idea. */
+export interface VoteMsg {
+  id: string;
+  uid: string;
+  /** The voter's name at the time, so exports can say who liked what. */
+  name: string;
+  up: boolean;
+}
+
 export interface TypingMsg {
   uid: string;
   name: string;
 }
 
-export type Decoded = { type: Msg.Idea; m: IdeaMsg } | { type: Msg.Remove; m: RemoveMsg } | { type: Msg.Typing; m: TypingMsg };
+export type Decoded = { type: Msg.Idea; m: IdeaMsg } | { type: Msg.Remove; m: RemoveMsg } | { type: Msg.Typing; m: TypingMsg } | { type: Msg.Vote; m: VoteMsg };
 
 export function encodeIdea(i: IdeaMsg): Uint8Array {
   return new Writer(128).u8(Msg.Idea).str(i.id).str(i.uid).str(i.name).str(i.text).u8(i.paper).bytes();
@@ -45,6 +55,10 @@ export function encodeIdea(i: IdeaMsg): Uint8Array {
 
 export function encodeRemove(r: RemoveMsg): Uint8Array {
   return new Writer(64).u8(Msg.Remove).str(r.id).str(r.uid).bytes();
+}
+
+export function encodeVote(v: VoteMsg): Uint8Array {
+  return new Writer(64).u8(Msg.Vote).str(v.id).str(v.uid).str(v.name).u8(v.up ? 1 : 0).bytes();
 }
 
 export function encodeTyping(t: TypingMsg): Uint8Array {
@@ -65,6 +79,10 @@ export function decode(data: Uint8Array): Decoded | null {
       }
       case Msg.Remove:
         return { type: Msg.Remove, m: { id: r.str(), uid: r.str() } };
+      case Msg.Vote: {
+        const m = { id: r.str(), uid: r.str(), name: r.str().slice(0, 24), up: r.u8() === 1 };
+        return m.id && m.uid ? { type: Msg.Vote, m } : null;
+      }
       case Msg.Typing:
         return { type: Msg.Typing, m: { uid: r.str(), name: r.str().slice(0, 24) } };
     }

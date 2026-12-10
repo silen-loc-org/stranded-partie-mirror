@@ -12,6 +12,8 @@ async function build(): Promise<boolean> {
     minify: true,
     sourcemap: "none",
     target: "browser",
+    // Absolute URLs, so imported images resolve to /assets/… from any page.
+    publicPath: "/",
     naming: { entry: "[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
   });
   for (const log of result.logs) console.error(log);

@@ -1,5 +1,6 @@
 import { Game } from "../arcana/game";
 import type { GameModule } from "../types";
+import screenshot from "./screenshot.webp";
 import { View3D } from "./view";
 
 export const arcana3d: GameModule = {
@@ -10,6 +11,9 @@ export const arcana3d: GameModule = {
     "Arcana's arena stood up in 3D: stone pillars, a floating crystal altar and braziers on the walls, lit by your own spells. Same spells, perks and progression as Arcana, with rooms of its own. Needs WebGL2.",
   maxPlayers: 16,
   accent: "#6b8bff",
+  genre: "Action",
+  keywords: "magic mage wizard spells pvp duel 3d webgl",
+  screenshot,
   controls: [
     ["WASD", "move"],
     ["Mouse", "aim & cast"],

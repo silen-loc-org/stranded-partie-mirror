@@ -1,4 +1,5 @@
 import type { GameModule } from "../types";
+import screenshot from "./screenshot.webp";
 import { Game } from "./game";
 
 export const horde: GameModule = {
@@ -9,6 +10,9 @@ export const horde: GameModule = {
     "A co-op shooter at dusk. The horde climbs out of the earth far off in the fog and walks on your camp. Every kill pays into one shared pool, and anyone can spend it at the camp shop on nine weapons, team upgrades or a mortar strike. Wind the clock when the camp is ready for the next wave. Needs WebGL2, a mouse and a keyboard.",
   maxPlayers: 8,
   accent: "#e59a7a",
+  genre: "Shooter",
+  keywords: "zombies zombie fps first-person co-op coop survival waves guns 3d webgl",
+  screenshot,
   controls: [
     ["Mouse", "look & shoot"],
     ["WASD", "move"],

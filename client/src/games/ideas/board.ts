@@ -8,10 +8,13 @@
 //   every note stays real text that can be selected and copied. Each note also
 //   has a copy button, and "Copy all" puts the whole board on the clipboard.
 // * Only an idea's author can take it down (checked by uid on every client).
+// * Anyone can upvote a note instead of pinning the same idea again. Votes are
+//   persisted toggles keyed by uid, so each browser counts once per idea.
+// * "Download" saves the whole board, with votes, as a Markdown file.
 
 import type { GameContext } from "../types";
 import { Camera, REST_PITCH, REST_YAW } from "./camera";
-import { MAX_IDEA, Msg, PAPERS, decode, encodeIdea, encodeRemove, encodeTyping } from "./wire";
+import { MAX_IDEA, Msg, PAPERS, decode, encodeIdea, encodeRemove, encodeTyping, encodeVote } from "./wire";
 
 /** Grid cell for one note, in board pixels. Notes are a bit smaller than this. */
 const CELL_W = 300;
@@ -32,6 +35,7 @@ interface Idea {
   /** Server time it was pinned (Unix ms), when known. */
   at?: number;
   el: HTMLElement;
+  voteBtn: HTMLButtonElement;
   /** Small, stable per-idea offsets so the grid looks hand-pinned. */
   jx: number;
   jy: number;
@@ -93,6 +97,8 @@ export class Board {
   private ideas = new Map<string, Idea>();
   /** Pinning order (the order events arrived in the room history). */
   private order: string[] = [];
+  /** Upvotes per idea id: voter uid → voter name. Kept apart from `ideas` so a vote is never lost to ordering. */
+  private votes = new Map<string, Map<string, string>>();
   private typing = new Map<string, { name: string; until: number }>();
   private lastTypingSent = 0;
   private paper: number;
@@ -146,11 +152,14 @@ export class Board {
     const copyAll = h("button", "ib-btn", "Copy all");
     copyAll.title = "Copy every idea on the board as text";
     copyAll.onclick = () => void this.copyAll(copyAll);
+    const download = h("button", "ib-btn ib-ghost", "Download .md");
+    download.title = "Save every idea and its votes as a Markdown file";
+    download.onclick = () => this.download();
     const fit = h("button", "ib-btn ib-ghost", "Whole board");
     fit.title = "Show the whole board (F)";
     fit.onclick = () => this.fit();
     const help = h("span", "ib-help", "drag to turn · shift-drag to move · scroll to zoom · select text to copy");
-    top.append(back, title, h("span", "ib-spacer"), this.count, this.people, fit, copyAll);
+    top.append(back, title, h("span", "ib-spacer"), this.count, this.people, fit, download, copyAll);
 
     // ---- composer ----
     const form = h("form", "ib-composer");
@@ -224,6 +233,7 @@ export class Board {
         if (!d) return;
         if (d.type === Msg.Idea) this.add({ ...d.m, at: e.at }, !e.replay && this.synced);
         else if (d.type === Msg.Remove) this.remove(d.m.id, d.m.uid);
+        else if (d.type === Msg.Vote) this.vote(d.m.id, d.m.uid, d.m.name, d.m.up);
         else if (d.type === Msg.Typing && d.m.uid !== ctx.uid) {
           this.typing.set(d.m.uid, { name: d.m.name, until: performance.now() + TYPING_SHOW_MS });
           this.renderTyping();
@@ -298,11 +308,12 @@ export class Board {
     this.lastTypingSent = 0;
   }
 
-  private add(m: Omit<Idea, "el" | "jx" | "jy" | "tilt">, live: boolean): void {
+  private add(m: Omit<Idea, "el" | "voteBtn" | "jx" | "jy" | "tilt">, live: boolean): void {
     if (this.ideas.has(m.id)) return;
     const idea: Idea = {
       ...m,
       el: h("article", "ib-note"),
+      voteBtn: h("button", "ib-vote"),
       jx: (hash01(m.id, 1) - 0.5) * 22,
       jy: (hash01(m.id, 2) - 0.5) * 18,
       tilt: (hash01(m.id, 3) - 0.5) * 6,
@@ -334,6 +345,10 @@ export class Board {
     el.style.setProperty("--paper", PAPERS[idea.paper]);
     el.dataset.id = idea.id;
     const pin = h("i", "ib-pin");
+    const vote = idea.voteBtn;
+    vote.type = "button";
+    vote.onclick = () => this.toggleVote(idea);
+    this.renderVotes(idea);
     const text = h("p", "ib-text", idea.text);
     const foot = h("footer", "ib-foot");
     const who = h("span", "ib-who", idea.name || "someone");
@@ -360,10 +375,10 @@ export class Board {
       tools.append(del);
     }
     foot.append(who, when, tools);
-    el.append(pin, text, foot);
+    el.append(pin, vote, text, foot);
     el.addEventListener("dblclick", (e) => {
       // Double-clicking text selects a word; only the paper around it zooms.
-      if (!(e.target as Element).closest(".ib-text, .ib-tools")) this.focus(idea);
+      if (!(e.target as Element).closest(".ib-text, .ib-tools, .ib-vote")) this.focus(idea);
     });
   }
 
@@ -371,6 +386,7 @@ export class Board {
     const idea = this.ideas.get(id);
     if (!idea || idea.uid !== uid) return;
     this.ideas.delete(id);
+    this.votes.delete(id);
     this.order = this.order.filter((x) => x !== id);
     if (this.synced) {
       idea.el.classList.add("ib-gone");
@@ -379,6 +395,46 @@ export class Board {
       idea.el.remove();
     }
     this.layout();
+  }
+
+  // ---- votes -----------------------------------------------------------------
+
+  private voters(id: string): Map<string, string> {
+    let v = this.votes.get(id);
+    if (!v) this.votes.set(id, (v = new Map()));
+    return v;
+  }
+
+  private toggleVote(idea: Idea): void {
+    if (this.ctx.net.status !== "online" || !this.ctx.net.room) return this.flash("Not connected right now. Try again in a moment.");
+    const up = !this.voters(idea.id).has(this.ctx.uid);
+    this.ctx.net.send(encodeVote({ id: idea.id, uid: this.ctx.uid, name: this.ctx.name, up }), { persist: true, echo: true });
+  }
+
+  private vote(id: string, uid: string, name: string, up: boolean): void {
+    const v = this.voters(id);
+    if (up) v.set(uid, name || "someone");
+    else v.delete(uid);
+    const idea = this.ideas.get(id);
+    if (idea) this.renderVotes(idea);
+  }
+
+  private renderVotes(idea: Idea): void {
+    const v = this.votes.get(idea.id);
+    const n = v?.size ?? 0;
+    const mine = !!v?.has(this.ctx.uid);
+    const btn = idea.voteBtn;
+    btn.replaceChildren(h("span", "ib-vote-arrow", "▲"), h("span", "ib-vote-n", String(n)));
+    btn.classList.toggle("on", mine);
+    btn.classList.toggle("some", n > 0);
+    btn.setAttribute("aria-pressed", String(mine));
+    btn.setAttribute("aria-label", `${n} upvote${n === 1 ? "" : "s"}. ${mine ? "Take your upvote back" : "Upvote this idea"}`);
+    const names = v ? [...v.values()] : [];
+    btn.title = (mine ? "You upvoted this. Click to take it back." : "Upvote this idea") + (names.length ? `\nLiked by ${names.join(", ")}` : "");
+  }
+
+  private voteCount(id: string): number {
+    return this.votes.get(id)?.size ?? 0;
   }
 
   // ---- layout ----------------------------------------------------------------
@@ -506,9 +562,47 @@ export class Board {
     const lines = this.order.map((id) => {
       const idea = this.ideas.get(id)!;
       const body = idea.text.split("\n").join("\n  ");
-      return `- ${body} (${idea.name || "someone"})`;
+      const n = this.voteCount(id);
+      return `- ${body} (${idea.name || "someone"}${n ? `, ${n} upvote${n === 1 ? "" : "s"}` : ""})`;
     });
     return `Ideas from "${this.ctx.room}" (${lines.length})\n\n${lines.join("\n")}\n`;
+  }
+
+  /** The whole board as Markdown, most upvoted first (ties keep pinning order). */
+  boardMarkdown(): string {
+    const ideas = this.order.map((id, i) => ({ idea: this.ideas.get(id)!, i, n: this.voteCount(id) })).sort((a, b) => b.n - a.n || a.i - b.i);
+    const votes = ideas.reduce((sum, x) => sum + x.n, 0);
+    const esc = (t: string) => t.replace(/([\\`*_[\]<>#|])/g, "\\$1");
+    const lines = [
+      `# Ideas from "${esc(this.ctx.room)}"`,
+      "",
+      `${ideas.length} idea${ideas.length === 1 ? "" : "s"} · ${votes} upvote${votes === 1 ? "" : "s"} · exported ${new Date().toLocaleString()}`,
+      "",
+    ];
+    ideas.forEach(({ idea, n }, k) => {
+      const when = idea.at ? ` · ${new Date(idea.at).toLocaleString()}` : "";
+      lines.push(`## ${k + 1}. ${n} upvote${n === 1 ? "" : "s"}`, "");
+      lines.push(...idea.text.split("\n").map((l) => `> ${esc(l)}`), "");
+      lines.push(`by **${esc(idea.name || "someone")}**${when}`);
+      const by = [...(this.votes.get(idea.id)?.values() ?? [])];
+      if (by.length) lines.push("", `Upvoted by ${by.map(esc).join(", ")}`);
+      lines.push("");
+    });
+    return lines.join("\n");
+  }
+
+  private download(): void {
+    if (!this.order.length) return this.flash("Nothing to download yet.");
+    const blob = new Blob([this.boardMarkdown()], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `ideas-${this.ctx.room.replace(/[^A-Za-z0-9_-]+/g, "-")}-${new Date().toISOString().slice(0, 10)}.md`;
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    this.flash(`Saved ${this.order.length} idea${this.order.length === 1 ? "" : "s"} with their votes.`);
   }
 
   private async copyAll(btn: HTMLButtonElement): Promise<void> {

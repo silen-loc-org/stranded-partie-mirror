@@ -77,14 +77,6 @@ function gate(form: HTMLElement): HTMLElement {
   return h("main", { class: "shell gate-page" }, form);
 }
 
-// Card art: a tea-stained field crossed by a gold kintsugi seam, with one fine branch off it.
-const GAME_ART = `<svg viewBox="0 0 400 140" preserveAspectRatio="xMidYMid slice" aria-hidden="true" focusable="false">
-  <g class="seam" fill="none" stroke="var(--gold)" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M-4 97 L52 91 L83 99 L131 92 L170 104 L214 96 L251 101 L297 89 L338 95 L404 86" stroke-width="1.6"/>
-    <path d="M170 104 L184 118 L179 131 L192 146" stroke-width="1"/>
-  </g>
-</svg>`;
-
 // ---- entry code -----------------------------------------------------------
 
 function loginView(): void {
@@ -251,7 +243,6 @@ async function showJoinQr(box: HTMLElement): Promise<void> {
 function dashboard(): void {
   const n = ensureNet();
   const rooms = new Map<string, RoomSummary>();
-  const lists = new Map<string, HTMLElement>();
   const status = h("span", { class: "status" });
   const updateStatus = () => {
     status.textContent = n.status === "online" ? `online · ${Math.round(n.rtt)} ms` : n.status;
@@ -259,11 +250,26 @@ function dashboard(): void {
   };
   updateStatus();
 
+  const roomsOf = (game: GameModule) => [...rooms.values()].filter((r) => r.game === game.id);
+  const playing = (game: GameModule) => roomsOf(game).reduce((sum, r) => sum + r.players, 0);
+  const busiest = (game: GameModule) => roomsOf(game).filter((r) => r.players < (r.max ?? game.maxPlayers)).sort((a, b) => b.players - a.players)[0];
+  const quickPlay = (game: GameModule) => (location.hash = `#/play/${game.id}/${encodeURIComponent(busiest(game)?.room ?? "main")}`);
+
+  // Per-game parts that live room updates refresh. Rebuilt whenever the grid is.
+  const lists = new Map<string, HTMLElement>();
+  const lives = new Map<string, HTMLElement>();
+
   const renderRooms = (game: GameModule) => {
+    const live = lives.get(game.id);
+    if (live) {
+      const p = playing(game);
+      const busy = roomsOf(game).filter((r) => r.players).length;
+      live.textContent = p ? `${p} playing${busy > 1 ? ` in ${busy} rooms` : ""}` : "no one playing";
+      live.classList.toggle("on", p > 0);
+    }
     const list = lists.get(game.id);
     if (!list) return;
-    const mine = [...rooms.values()]
-      .filter((r) => r.game === game.id)
+    const mine = roomsOf(game)
       .sort((a, b) => b.players - a.players || b.last_active - a.last_active)
       .slice(0, 8);
     list.replaceChildren(
@@ -297,30 +303,44 @@ function dashboard(): void {
     );
   };
 
-  const art = () => {
-    const el = h("div", { class: "game-art" });
-    el.innerHTML = GAME_ART;
+  /** The game's screenshot, framed. Clicking it is Quick play. */
+  const shot = (game: GameModule) =>
+    h(
+      "a",
+      {
+        class: "shot",
+        href: `#/play/${game.id}/main`,
+        title: `Quick play ${game.title}`,
+        onclick: (e: Event) => {
+          e.preventDefault();
+          quickPlay(game);
+        },
+      },
+      h("img", { src: game.screenshot, alt: `${game.title} screenshot`, loading: "lazy", decoding: "async", width: 640, height: 360 }),
+      h("span", { class: "shot-play", "aria-hidden": "true" }, "Play"),
+    );
+
+  const liveLine = (game: GameModule) => {
+    const el = h("span", { class: "live-count" });
+    lives.set(game.id, el);
     return el;
   };
 
-  const cards = GAMES.map((game) => {
+  const quickBtn = (game: GameModule, cls = "") => h("button", { class: cls, onclick: () => quickPlay(game) }, "Quick play");
+
+  const fullCard = (game: GameModule) => {
     const list = h("ul", { class: "rooms" });
     lists.set(game.id, list);
     const roomInput = h("input", { placeholder: "New room name", maxlength: 32, pattern: "[A-Za-z0-9 _\\-]+" });
-    const busiest = () => [...rooms.values()].filter((r) => r.game === game.id && r.players < (r.max ?? game.maxPlayers)).sort((a, b) => b.players - a.players)[0];
     return h(
       "article",
       { class: "card game-card" },
-      art(),
-      h("h2", {}, game.title),
+      shot(game),
+      h("div", { class: "game-head" }, h("h2", {}, game.title), h("span", { class: "genre" }, game.genre)),
       h("p", { class: "tagline" }, game.tagline),
       h("p", { class: "muted" }, game.description),
       h("div", { class: "chips" }, ...game.controls.map(([k, v]) => h("span", { class: "chip" }, h("kbd", {}, k), ` ${v}`))),
-      h(
-        "div",
-        { class: "actions" },
-        h("button", { onclick: () => (location.hash = `#/play/${game.id}/${encodeURIComponent(busiest()?.room ?? "main")}`) }, "Quick play"),
-      ),
+      h("div", { class: "actions" }, quickBtn(game), liveLine(game)),
       h("h3", {}, "Rooms"),
       list,
       h(
@@ -338,7 +358,149 @@ function dashboard(): void {
         h("button", { type: "submit", class: "secondary" }, "Create"),
       ),
     );
+  };
+
+  const tile = (game: GameModule) =>
+    h(
+      "article",
+      { class: "game-tile" },
+      shot(game),
+      h("div", { class: "game-head" }, h("h2", {}, game.title), h("span", { class: "genre" }, game.genre)),
+      h("p", { class: "tagline" }, game.tagline),
+      h("div", { class: "actions" }, quickBtn(game, "small"), liveLine(game)),
+    );
+
+  const row = (game: GameModule) =>
+    h(
+      "article",
+      { class: "game-row" },
+      shot(game),
+      h("div", { class: "row-text" }, h("div", { class: "game-head" }, h("h2", {}, game.title), h("span", { class: "genre" }, game.genre)), h("p", { class: "tagline" }, game.tagline), liveLine(game)),
+      quickBtn(game, "small"),
+    );
+
+  // ---- toolbar: search, genre, sort, layout (remembered in this browser) ----
+  type Layout = "cards" | "tiles" | "list";
+  type Sort = "genre" | "name" | "busy";
+  const LAYOUTS: [Layout, string, string][] = [
+    ["cards", "Cards", "Big cards with rooms"],
+    ["tiles", "Tiles", "A compact grid of screenshots"],
+    ["list", "List", "One game per line"],
+  ];
+  const SORTS: [Sort, string][] = [
+    ["genre", "Genre"],
+    ["name", "Name"],
+    ["busy", "Most played"],
+  ];
+  const GENRES = [...new Set(GAMES.map((g) => g.genre))].sort((a, b) => a.localeCompare(b));
+  const pick = <T extends string>(v: string | null, ok: readonly T[], dflt: T): T => (ok.includes(v as T) ? (v as T) : dflt);
+  let layout = pick(store.get("layout"), LAYOUTS.map((l) => l[0]), "cards");
+  let sort = pick(store.get("sort"), SORTS.map((s) => s[0]), "genre");
+  let genre = pick(store.get("genre"), ["all", ...GENRES], "all");
+  let query = "";
+
+  const grid = h("div", { class: "catalog" });
+  const search = h("input", {
+    type: "search",
+    placeholder: "Search games",
+    "aria-label": "Search games",
+    autocomplete: "off",
+    oninput: () => {
+      query = search.value;
+      renderGrid();
+    },
   });
+  const seg = <T extends string>(label: string, items: [T, string, string?][], current: () => T, set: (v: T) => void) => {
+    const box = h("div", { class: "seg", role: "group", "aria-label": label });
+    const sync = () => box.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === current())));
+    for (const [v, text, title] of items) {
+      const b = h("button", { type: "button", title, onclick: () => (set(v), sync(), renderGrid()) }, text);
+      b.dataset.v = v;
+      box.append(b);
+    }
+    sync();
+    return box;
+  };
+  const genreSeg = seg(
+    "Genre",
+    [["all", "All"], ...GENRES.map((g): [string, string] => [g, g])],
+    () => genre,
+    (v) => store.set("genre", (genre = v)),
+  );
+  const sortSelect = h(
+    "select",
+    {
+      "aria-label": "Sort games",
+      onchange: () => {
+        sort = pick(sortSelect.value, SORTS.map((s) => s[0]), "genre");
+        store.set("sort", sort);
+        renderGrid();
+      },
+    },
+    ...SORTS.map(([v, text]) => h("option", { value: v, selected: v === sort }, text)),
+  );
+  const layoutSeg = seg(
+    "Layout",
+    LAYOUTS,
+    () => layout,
+    (v) => store.set("layout", (layout = v)),
+  );
+  const toolbar = h(
+    "div",
+    { class: "toolbar" },
+    h("label", { class: "search" }, search),
+    genreSeg,
+    h("label", { class: "sort" }, h("span", {}, "Sort by"), sortSelect),
+    layoutSeg,
+  );
+
+  const matches = (game: GameModule) => {
+    if (genre !== "all" && game.genre !== genre) return false;
+    const hay = `${game.title} ${game.genre} ${game.tagline} ${game.description} ${game.keywords ?? ""}`.toLowerCase();
+    return query
+      .toLowerCase()
+      .split(/\s+/)
+      .every((w) => hay.includes(w));
+  };
+
+  const renderGrid = () => {
+    lists.clear();
+    lives.clear();
+    const byName = (a: GameModule, b: GameModule) => a.title.localeCompare(b.title);
+    const shown = GAMES.filter(matches).sort(sort === "busy" ? (a, b) => playing(b) - playing(a) || byName(a, b) : sort === "genre" ? (a, b) => a.genre.localeCompare(b.genre) || byName(a, b) : byName);
+    const make = layout === "tiles" ? tile : layout === "list" ? row : fullCard;
+    const block = (games: GameModule[]) => h("div", { class: `grid layout-${layout}` }, ...games.map(make));
+    grid.dataset.layout = layout;
+    if (!shown.length) {
+      grid.replaceChildren(
+        h(
+          "p",
+          { class: "no-match muted" },
+          query.trim() ? `No game matches “${query.trim()}”${genre !== "all" ? ` in ${genre}` : ""}. ` : `No ${genre} games yet. `,
+          h(
+            "button",
+            {
+              class: "link",
+              onclick: () => {
+                search.value = query = "";
+                store.set("genre", (genre = "all"));
+                genreSeg.querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === "all")));
+                renderGrid();
+              },
+            },
+            "Show all games",
+          ),
+        ),
+      );
+    } else if (sort === "genre") {
+      const groups = new Map<string, GameModule[]>();
+      for (const g of shown) groups.set(g.genre, [...(groups.get(g.genre) ?? []), g]);
+      grid.replaceChildren(...[...groups].flatMap(([name, games]) => [h("h2", { class: "genre-head" }, name, h("span", {}, String(games.length))), block(games)]));
+    } else {
+      grid.replaceChildren(block(shown));
+    }
+    GAMES.forEach(renderRooms);
+  };
 
   const nameBtn = h("button", { class: "link", onclick: () => nameView() }, "change");
   const adminBadge = h("span", { class: "admin-badge", title: "Admin mode: you can delete any room" }, "admin");
@@ -388,13 +550,16 @@ function dashboard(): void {
     }
   };
   renderAdmin();
+  renderGrid();
+  // Cards settle in once on arrival; later filtering and layout changes only fade.
+  setTimeout(() => grid.classList.add("settled"), 2000);
   swap(
     "shell",
     h(
       "div",
       { class: "shell dash" },
       h("header", {}, brand(), h("div", { class: "who" }, h("span", {}, "Playing as "), h("b", {}, name!), " ", nameBtn, adminBadge), status),
-      h("main", { class: "games" }, h("h1", {}, "Choose a game"), h("div", { class: "grid" }, ...cards)),
+      h("main", { class: "games" }, h("h1", {}, "Choose a game"), toolbar, grid),
       h("footer", { class: "muted" }, h("span", {}, "partie · a tiny real-time game shell"), adminSlot),
     ),
   );
@@ -403,7 +568,9 @@ function dashboard(): void {
     await whenOnline(n);
     n.lobby(true);
     for (const r of await n.rooms()) rooms.set(`${r.game}/${r.room}`, r);
-    GAMES.forEach(renderRooms);
+    // "Most played" can only order the games once the counts are in.
+    if (sort === "busy") renderGrid();
+    else GAMES.forEach(renderRooms);
   };
   void refresh();
   const offs = [
@@ -426,9 +593,17 @@ function dashboard(): void {
       GAMES.forEach(renderRooms);
     }),
   ];
+  // "/" jumps to the search box, as on most sites.
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.target instanceof HTMLElement && e.target.closest("input, textarea, select, [contenteditable]")) return;
+    e.preventDefault();
+    search.focus();
+  };
+  window.addEventListener("keydown", onKey);
   const timer = setInterval(updateStatus, 1000);
-  GAMES.forEach(renderRooms);
   cleanup = () => {
+    window.removeEventListener("keydown", onKey);
     offs.forEach((o) => o());
     clearInterval(timer);
     n.lobby(false);

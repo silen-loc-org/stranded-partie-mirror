@@ -3,10 +3,10 @@
 A tiny shell for real-time browser games with friends.
 
 - **A generic relay server in Rust.** Games send opaque events and the server fans them out to the other players in the room. The server has no game logic. It handles rooms, clock sync, shared room state, an event history in SQLite (so late joiners catch up) and entry-code auth.
-- **A dashboard** where players pick a game, see the live rooms and join one.
+- **A dashboard** where players pick a game, see the live rooms and join one. Every game has a screenshot (click it to quick-play). A toolbar searches the games, filters them by genre, sorts them by genre, name or players, and switches between cards, tiles and a list. The layout, sort and genre are remembered in the browser; `/` jumps to the search box.
 - **Arcana**, the first game: a top-down arena where mages duel with spells and level up.
 - **Arcana 3D**: the same game drawn in 3D with WebGL2, with rooms of its own.
-- **Idea Board**: everyone pins short ideas to one big shared board in 3D, and anyone can copy them out.
+- **Idea Board**: everyone pins short ideas to one big shared board in 3D, upvotes the ones they agree with, and can copy them out or download them with their votes as Markdown.
 - **Pale Horde**: a co-op incremental first-person shooter at dusk. Zombies walk out of the fog toward your camp, every kill pays into one money pool the whole team spends, and the room wins when it has put down one billion of them.
 
 The web client is TypeScript with no runtime dependencies. It is bundled into one `index.html`, one JS file and one CSS file, and the server hosts them.
@@ -101,6 +101,9 @@ Games live in `client/src/games/<id>/` and are registered in `client/src/games/i
 export const myGame: GameModule = {
   id: "my-game", title: "My Game", tagline: "…", description: "…",
   maxPlayers: 8, accent: "#4fd1c5", controls: [["WASD", "move"]],
+  genre: "Puzzle", keywords: "extra words for search",
+  screenshot,                                // import screenshot from "./screenshot.webp"
+
   mount({ net, root, name, uid, room, exit }) {
     // Subscribe before returning; the shell joins the room right after.
     const off = net.on("event", (e) => { /* e.from, e.data, e.replay */ });
@@ -112,6 +115,8 @@ export const myGame: GameModule = {
   },
 };
 ```
+
+Every game ships a `screenshot.webp` next to its `index.ts` (16:9, 960×540 is plenty). Importing it gives the bundled URL under `/assets/`. Take it from a real session with a few players in the room, so the dashboard shows the game as it is played.
 
 Persist only events that still matter to someone who joins later: outcomes such as kills, scores, level-ups and chat. Do not persist positions, inputs, casts or hits. They are stale within milliseconds, and the next live update replaces them. Persisting them would fill the history and make every join replay noise.
 
@@ -144,8 +149,10 @@ The 3D view is plain WebGL2 with no libraries (`gl.ts` has the matrix, shader an
 
 - **Play:** type an idea (up to 280 characters) and press Enter to pin it. Pick a paper colour with the swatches. Everyone in the room sees new notes fly onto the board, and sees who is writing.
 - **Look around:** drag to turn the board, shift-drag (or right-drag) to move, scroll or pinch to zoom. Arrow keys turn, `+`/`-` zoom, `F` frames the whole board. A note's **zoom** button brings it close.
-- **Copy:** the board is real DOM text under CSS 3D transforms, not a canvas, so you can select text on any note and copy it. Each note has a **copy** button, and **Copy all** puts every idea on the clipboard as a plain-text list with authors.
-- **History:** ideas and removals are persisted events, so the board is rebuilt for anyone who joins later. Only an idea's author can remove it. The "is writing…" hints are live-only.
+- **Copy:** the board is real DOM text under CSS 3D transforms, not a canvas, so you can select text on any note and copy it. Each note has a **copy** button, and **Copy all** puts every idea on the clipboard as a plain-text list with authors and vote counts.
+- **Upvote:** each note has a ▲ button in its corner. Click it to agree with an idea instead of pinning it again, and click again to take the vote back. Each browser (`uid`) counts once per idea; hovering shows who voted.
+- **Download:** **Download .md** saves the whole board as a Markdown file, most upvoted first, with each idea's author, time, vote count and voters.
+- **History:** ideas, removals and votes are persisted events, so the board is rebuilt for anyone who joins later. Only an idea's author can remove it. The "is writing…" hints are live-only.
 - **Debugging:** add `?debug` to the URL to expose the board as `window.ideas`.
 
 ## Pale Horde

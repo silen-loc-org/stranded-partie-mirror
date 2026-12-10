@@ -3,7 +3,7 @@
 # lives here and all logic lives in the `crates/` libraries.
 [package]
 name = "partie"
-version = "0.1.5"
+version = "0.1.6"
 edition.workspace = true
 license.workspace = true
 description = "Generic real-time game relay: auth, rooms, event fan-out and a SQLite event history."

@@ -27,6 +27,8 @@ export const enum Msg {
   Picked = 17,
   Win = 18,
   Surge = 19,
+  /** Someone wound the clock: start the next wave. */
+  Next = 20,
 }
 
 export const enum PFlag {
@@ -231,7 +233,8 @@ export type Decoded =
   | { type: Msg.Pick; m: { id: number } }
   | { type: Msg.Picked; m: PickedMsg }
   | { type: Msg.Win; m: WinMsg }
-  | { type: Msg.Surge; m: { n: number } };
+  | { type: Msg.Surge; m: { n: number } }
+  | { type: Msg.Next; m: NextMsg };
 
 const TAU = Math.PI * 2;
 const q16 = (v: number) => Math.max(-32767, Math.min(32767, Math.round(v * 40))) & 0xffff;
@@ -326,6 +329,15 @@ export function encodeWin(w: WinMsg): Uint8Array {
   return new Writer(64).u8(Msg.Win).f64(w.total).str(w.names).bytes();
 }
 
+export interface NextMsg {
+  uid: string;
+  name: string;
+}
+
+export function encodeNext(n: NextMsg): Uint8Array {
+  return new Writer(48).u8(Msg.Next).str(n.uid).str(n.name).bytes();
+}
+
 export function encodeSurge(n: number): Uint8Array {
   return new Writer(4).u8(Msg.Surge).u16(n).bytes();
 }
@@ -409,6 +421,8 @@ export function decode(data: Uint8Array): Decoded | null {
         return { type: Msg.Win, m: { total: r.f64(), names: r.str() } };
       case Msg.Surge:
         return { type: Msg.Surge, m: { n: r.u16() } };
+      case Msg.Next:
+        return { type: Msg.Next, m: { uid: r.str(), name: r.str() } };
     }
   } catch {
     // Malformed payload: ignore.

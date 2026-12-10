@@ -1,5 +1,5 @@
 // HTML overlay for Pale Horde: the billion counter, the shared pool, wave
-// status, power-ups, streaks, team, weapon, the shredder shop, feed, chat,
+// status, power-ups, streaks, team, weapon, the camp shop, the clock prompt, feed, chat,
 // banners, the victory screen and the controls.
 
 import { COMBO_MS, GOAL, Item, POWERS, SUPPLIES, UPGRADES, Up, WEAPONS, ashMul, comboMul, damageMul, fmt, handsMul, money } from "./data";
@@ -40,6 +40,7 @@ export class Hud {
   private comboEl: HTMLElement;
   private win: HTMLElement;
   private buffKey = "";
+  private prompt: HTMLElement;
 
   constructor(
     private game: Game,
@@ -49,7 +50,6 @@ export class Hud {
     this.el.className = "hz-hud";
     this.el.innerHTML = `
       <div class="hz-top">
-        <button class="hz-btn hz-leave" title="Back to the lobby">← Lobby</button>
         <div class="hz-info"></div>
         <button class="hz-btn hz-help-btn" title="Controls (H)">?</button>
       </div>
@@ -63,6 +63,7 @@ export class Hud {
         <div class="hz-buffs"></div>
       </div>
       <div class="hz-combo"></div>
+      <div class="hz-prompt"></div>
       <div class="hz-victory">
         <div class="hz-victory-card">
           <small>The room has put down</small>
@@ -95,11 +96,11 @@ export class Hud {
         <div class="hz-shop-card">
           <header>
             <div>
-              <h2>The Shredder</h2>
-              <p>Every kill feeds one pool that the whole camp shares. Whatever anyone buys is shredded out of everyone's money, so talk it over.</p>
+              <h2>Camp shop</h2>
+              <p>Every kill feeds one pool that the whole camp shares. Whatever anyone buys comes out of everyone's money, so talk it over. When you are ready, wind the clock behind the stall to call the next wave.</p>
             </div>
             <div class="hz-shop-pool"></div>
-            <button class="hz-btn hz-shop-close" title="Close (B or Esc)">Close · B</button>
+            <button class="hz-btn hz-shop-close" title="Close (E or Esc)">Close · E</button>
           </header>
           <div class="hz-shop-body"></div>
         </div>
@@ -109,7 +110,11 @@ export class Hud {
           <h2>Pale Horde</h2>
           <p>Click to take aim. The horde walks out of the fog beyond the standing stones. Put down one billion of them, together.</p>
           <label>Mouse sensitivity <input type="range" class="hz-sens" min="0.0006" max="0.006" step="0.0002" /></label>
-          <small>B shop · Enter chat · H controls · Esc frees the mouse</small>
+          <small>E shop · Enter chat · H controls · Esc frees the mouse</small>
+          <div class="hz-pause-actions">
+            <button class="hz-btn hz-resume">Resume</button>
+            <button class="hz-btn hz-leave" title="Back to the lobby. The room keeps its progress.">Exit to lobby</button>
+          </div>
         </div>
       </div>
       <div class="hz-help hz-panel">
@@ -119,14 +124,14 @@ export class Hud {
           <dt>WASD</dt><dd>Move · Shift sprints · Space jumps</dd>
           <dt>R / right button</dt><dd>Reload</dd>
           <dt>1–9 / wheel</dt><dd>Pick a weapon you own · Q swaps back</dd>
-          <dt>B / Tab</dt><dd>Open the shredder shop</dd>
+          <dt>E</dt><dd>Open the shop · at the clock behind the stall, start the next wave</dd>
           <dt>Enter</dt><dd>Chat</dd>
           <dt>M</dt><dd>Mute</dd>
         </dl>
         <p>The room wins at one billion kills. Deeper waves are tougher, but every body there counts for more of the billion and pays more.</p>
         <p>Kills pay into one shared pool. Anyone can spend it on weapons for themselves, on upgrades for the whole team, or on supplies. Upgrades like split shot, chain lightning, blast rounds and sentries stack up into chaos.</p>
         <p>Glowing power-ups drop from the horde: walk over them. Quick kills build a streak that pays more.</p>
-        <p>When everyone is down the stand falls, but it leaves <b>ash</b>: +10% damage, money and kill worth for every stand after, forever.</p>
+        <p>When everyone is down the stand falls and the horde starts again from wave zero, but the room keeps the pool, every upgrade and every weapon. Each fall also leaves <b>ash</b>: +10% damage, money and kill worth, forever.</p>
       </div>`;
     root.appendChild(this.el);
     const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T;
@@ -156,16 +161,21 @@ export class Hud {
     this.buffs = q(".hz-buffs");
     this.comboEl = q(".hz-combo");
     this.win = q(".hz-victory");
+    this.prompt = q(".hz-prompt");
     q(".hz-victory-close").addEventListener("click", () => {
       this.win.classList.remove("open");
       game.requestLock();
     });
 
     q(".hz-leave").addEventListener("click", () => game.ctx.exit());
+    q(".hz-resume").addEventListener("click", () => {
+      game.audio.unlock();
+      game.requestLock();
+    });
     q(".hz-help-btn").addEventListener("click", () => this.toggleHelp());
     q(".hz-shop-close").addEventListener("click", () => game.toggleShop(false));
     this.pause.addEventListener("mousedown", (e) => {
-      if ((e.target as HTMLElement).closest("input")) return;
+      if ((e.target as HTMLElement).closest("input, button")) return;
       game.audio.unlock();
       game.requestLock();
     });
@@ -311,6 +321,9 @@ export class Hud {
     this.ammo.innerHTML = reloading
       ? `<span class="hz-reloading">reloading…</span>`
       : frenzy ? `<b class="hz-frenzy">∞</b><small> frenzy</small>` : `<b>${g.ammo[g.id]}</b><small> / ${wpn.mag}</small>`;
+    const wind = game.nearClock && game.canWind;
+    this.prompt.classList.toggle("on", wind);
+    if (wind) this.prompt.innerHTML = `<kbd>E</kbd> Wind the clock · start wave ${w.wave + 1}`;
     this.pause.classList.toggle("open", !game.locked && !game.shopOpen && !game.typing && !this.win.classList.contains("open"));
 
     const slotKey = `${[...g.owned].join(",")}:${g.id}`;
@@ -331,8 +344,9 @@ export class Hud {
     const secs = Math.max(0, Math.ceil((w.phaseEnd - now) / 1000));
     if (!game.synced) this.wave.innerHTML = `<b>Joining…</b>`;
     else if (w.phase === Phase.Wave) this.wave.innerHTML = `<b>Wave ${w.wave}</b><span>${w.left} remain</span>`;
-    else if (w.phase === Phase.Break) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave + 1}` : "First wave"} in ${secs}s</b><span>Shop with B</span>`;
-    else this.wave.innerHTML = `<b>The camp has fallen</b><span>A new stand in ${secs}s</span>`;
+    else if (w.phase === Phase.Break && w.phaseEnd) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave + 1}` : "First wave"} in ${secs}s</b><span>The clock has struck</span>`;
+    else if (w.phase === Phase.Break) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave} held` : "Getting ready"}</b><span>Shop with E · wind the clock behind the stall to start wave ${w.wave + 1}</span>`;
+    else this.wave.innerHTML = `<b>The camp has fallen</b><span>Back to wave zero in ${secs}s</span>`;
     const worth = game.worthNow(Math.max(1, w.wave));
     this.goalSub.innerHTML = [
       worth > 1 ? `<span title="How many of the billion each body counts for">☠ ×${fmt(worth)} per kill</span>` : "",
@@ -362,13 +376,13 @@ export class Hud {
       rows.map((r) => {
         const spent = game.spent.get(r.uid)?.amount ?? 0;
         const hp = r.alive ? `<em><i style="width:${Math.max(0, Math.min(100, (r.hp / Math.max(1, r.max)) * 100))}%"></i></em>` : `<em class="down">down</em>`;
-        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${esc(r.name)}</td><td>${hp}</td><td title="zombies put down this stand">${fmt(r.kills)}</td><td title="shredded from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
+        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${esc(r.name)}</td><td>${hp}</td><td title="zombies put down this stand">${fmt(r.kills)}</td><td title="spent from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
       }).join("") +
       `</table>`;
     const best = [...game.records].sort((a, b) => b.wave - a.wave || b.kills - a.kills).slice(0, 4);
     this.records.innerHTML = best.length
       ? `<h4>Longest stands</h4><table>${best.map((r) => `<tr><td>Wave ${r.wave}</td><td>${fmt(r.kills)}☠</td><td title="${esc(r.names)}">${esc(r.names)}</td></tr>`).join("")}</table>`
-      : `<h4>Longest stands</h4><p class="muted">No stand has fallen here yet. Each one that falls leaves ash that makes the next stronger.</p>`;
+      : `<h4>Longest stands</h4><p class="muted">No stand has fallen here yet. A fall sends the horde back to wave zero, but the room keeps everything and gains ash.</p>`;
 
     if (game.shopOpen) this.renderShop();
   }
@@ -432,11 +446,11 @@ export class Hud {
       ? spent.map((s) => `<li><span>${esc(s.name)}</span><b class="hz-cash">${money(s.amount)}</b></li>`).join("")
       : `<li class="muted">Nobody has spent anything this stand.</li>`;
     this.shopBody.innerHTML = `
-      <section><h3>Team upgrades <small>for everyone, they reset when the stand falls</small></h3><div class="hz-grid">${upgrades}</div></section>
+      <section><h3>Team upgrades <small>for everyone, kept for good in this room</small></h3><div class="hz-grid">${upgrades}</div></section>
       <section><h3>Weapons <small>for you</small></h3><div class="hz-grid">${weapons}</div></section>
       <div class="hz-shop-foot">
         <section><h3>Supplies</h3><div class="hz-grid two">${supplies}</div></section>
-        <section class="hz-ledger"><h3>Shredded this stand</h3><ul>${ledger}</ul></section>
+        <section class="hz-ledger"><h3>Spent this stand</h3><ul>${ledger}</ul></section>
       </div>`;
   }
 }

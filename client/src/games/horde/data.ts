@@ -16,8 +16,10 @@ export const SPAWN_R0 = 96;
 export const SPAWN_R1 = 118;
 export const START_POOL = 500;
 /** Seconds between waves (the shopping break). */
-export const BREAK_S = 16;
-export const FIRST_BREAK_S = 20;
+/** Seconds between someone winding the clock and the wave coming out of the fog. */
+export const COUNTDOWN_S = 3;
+/** The wall clock on the back of the shop stall: wind it (E) to start the next wave. */
+export const CLOCK = { x: 0, z: -1.5, reach: 1.5 };
 export const OVER_S = 10;
 
 // ---- weapons -------------------------------------------------------------------
@@ -485,7 +487,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
   const obstacles: Obstacle[] = [];
   const free = (x: number, z: number, r: number) => obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.r + r);
 
-  // The shredder in the middle of the camp.
+  // The shop stall in the middle of the camp, with the wall clock on its back.
   obstacles.push({ x: 0, z: 0, r: 1.5, h: 2.4 });
   // A broken ring of sandbags with four gaps.
   for (let i = 0; i < 16; i++) {
@@ -500,7 +502,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     props.push({ kind: "lantern", x, z, rot: 0, s: 1 });
     obstacles.push({ x, z, r: 0.2, h: 2.6 });
   }
-  // Crates of cash between the shredder and the sandbags, with room to walk all
+  // Crates of supplies between the stall and the sandbags, with room to walk all
   // the way round them: a pocket against the sandbags would be a hiding spot.
   const crates: [number, number, number][] = [[2.6, -2.9, 0.3], [-3.0, 2.5, 1.1], [3.0, 2.4, 0.7], [-2.5, -3.0, 2.2]];
   for (const [x, z, rot] of crates) {

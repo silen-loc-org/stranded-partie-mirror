@@ -2200,6 +2200,21 @@ body[data-view="game"] .toast.show {
   opacity: 0.8;
 }
 
+.hz-pause-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.hz-hud .hz-pause-actions .hz-leave {
+  background: transparent;
+  color: var(--hz-cream);
+  border: 1px solid var(--hz-line);
+  box-shadow: none;
+}
+
 .hz-shop {
   position: absolute;
   inset: 0;
@@ -2551,6 +2566,37 @@ body[data-view="game"] .toast.show {
 
 .hz-combo.on {
   opacity: 1;
+}
+
+.hz-prompt {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 64px);
+  transform: translateX(-50%);
+  padding: 7px 14px;
+  background: var(--hz-ink);
+  border: 1px solid var(--hz-line);
+  border-radius: 4px;
+  color: var(--hz-cream);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.hz-prompt.on {
+  opacity: 1;
+}
+
+.hz-prompt kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--hz-dusk);
+  color: #2a1a1e;
+  font: 700 12px/1.4 inherit;
+  text-align: center;
 }
 
 .hz-combo b {

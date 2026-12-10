@@ -17,7 +17,7 @@
 import type { GameContext } from "../types";
 import { Audio, type Sfx } from "./audio";
 import {
-  BOUND_R, CHAIN_RANGE, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, SUPPLIES, UPGRADES,
+  BOUND_R, CHAIN_RANGE, CLOCK, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, SUPPLIES, UPGRADES,
   UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul,
   hitSpheres, insideObstacle, itemName, legionMul, maxHp, money, rayObstacles, regen, resolve, sentryPos, worthAt,
   type Weapon,
@@ -26,7 +26,7 @@ import { Hud } from "./hud";
 import { Director, type Saved, type Target } from "./sim";
 import { View } from "./view";
 import {
-  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodePick,
+  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodeNext, encodePick,
   encodeShot, encodeState, type BoughtMsg, type KillMsg, type PickedMsg, type PickupSnap, type SnapMsg, type StateMsg,
   type ZSnap,
 } from "./wire";
@@ -194,7 +194,7 @@ export class Game {
   survivors = new Map<number, Survivor>();
   grenades: Grenade[] = [];
   shells: Shell[] = [];
-  /** Money each player shredded from the pool this run, by uid. */
+  /** Money each player spent from the pool this run, by uid. */
   spent = new Map<string, { name: string; amount: number }>();
   records: RunRecord[] = [];
   director: Director | null = null;
@@ -203,7 +203,8 @@ export class Game {
   hurt = 0;
   /** Last confirmed hit: time, headshot, kill. */
   hitMark = { t: 0, head: false, kill: false };
-  shredAt = 0;
+  /** When someone last bought something, for the shop's lamp. */
+  boughtAt = 0;
 
   // Input
   keys = new Set<string>();
@@ -296,6 +297,7 @@ export class Game {
       }),
       net.on("synced", () => {
         this.synced = true;
+        this.restoreArms();
         this.syncedAt = this.net.now();
         this.checkHost();
         this.sendState(net.now());
@@ -306,6 +308,13 @@ export class Game {
       }),
       net.on("event", (e) => this.handle(e.from, e.data, e.replay, e.at)),
     );
+  }
+
+  /** Take back the weapons this player bought earlier in this room. */
+  private restoreArms(): void {
+    const saved = (this.net.state.horde as Saved | undefined)?.arms?.[this.ctx.uid];
+    if (!Array.isArray(saved)) return;
+    for (const id of saved) if (Number.isInteger(id) && id >= 0 && id < WEAPONS.length) this.gun.owned.add(id);
   }
 
   /** Become the director when the relay names us host. */
@@ -379,6 +388,12 @@ export class Game {
       case Msg.Buy:
         if (!replay && this.director) this.director.buy(msg.m, from);
         break;
+      case Msg.Next:
+        if (replay || !this.canWind) break;
+        this.hud.feed(`<b style="color:${colorFor(msg.m.uid)}">${msg.m.uid === this.ctx.uid ? "You" : esc(msg.m.name)}</b> wound the clock · wave ${this.world.wave + 1} in ${COUNTDOWN_S}s`);
+        this.audio.play("chime", 0.8);
+        if (this.director) this.director.next();
+        break;
       case Msg.Bought:
         if (!replay) this.onBought(msg.m, now);
         break;
@@ -392,7 +407,7 @@ export class Game {
           this.hud.feed(`The horde took the camp at <b>wave ${w.wave}</b> after <b>${fmt(w.kills)}</b> kills · <span class="hz-ash">+${w.ash} ash</span>`);
           this.hud.announce(
             "The camp has fallen",
-            w.ash ? `+${w.ash} ash. Every ash is +10% damage, money and kill worth, forever.` : `You held out until wave ${w.wave}. Reach wave 4 to leave ash behind.`,
+            w.ash ? `+${w.ash} ash. Back to wave zero with everything kept.` : `You held out until wave ${w.wave}. Back to wave zero with everything kept.`,
           );
         }
         break;
@@ -559,15 +574,16 @@ export class Game {
     const w = this.world;
     const first = w.run === 0;
     if (!first && run !== w.run) {
-      // A new stand: back to the pistol, everyone up.
-      this.gun.owned = new Set([0]);
+      // A new stand: back to wave zero, everyone up, with every weapon, upgrade and the pool kept.
       this.gun.ammo = WEAPONS.map((x) => x.mag);
-      this.gun.id = 0;
       this.gun.reloadEnd = 0;
       this.spent.clear();
       this.me.kills = 0;
       this.spawnMe();
-      this.hud.announce("A new stand begins", s.ash ? `${s.ash} ash: everything is ×${fmt(ashMul(s.ash), 1)} from the start` : "Gather at the shredder. Spend the pool together.");
+      this.hud.announce(
+        "Back to wave zero",
+        s.ash ? `Weapons, upgrades and the pool are kept · ${s.ash} ash: ×${fmt(ashMul(s.ash), 1)}` : "Weapons, upgrades and the pool are kept.",
+      );
     } else if (!first && phase !== w.phase) {
       if (phase === Phase.Wave) {
         const worth = this.worthNow(wave, s.ash, upgrades);
@@ -606,14 +622,14 @@ export class Game {
     s.name = b.name;
     s.amount += b.cost;
     this.spent.set(b.uid, s);
-    this.shredAt = now;
-    this.view.shred(b.cost);
-    this.audio.play("shred", 0.7);
+    this.boughtAt = now;
+    this.view.purchase(b.cost);
+    this.audio.play("till", 0.7);
     const up = UPGRADES.find((u) => u.id === b.item);
     if (up) this.world.upgrades[up.slot] = Math.max(this.world.upgrades[up.slot], b.level);
     const mine = b.uid === this.ctx.uid;
     const what = up ? `${up.name} ${roman(b.level)}` : itemName(b.item);
-    this.hud.feed(`<b style="color:${colorFor(b.uid)}">${mine ? "You" : esc(b.name)}</b> shredded <span class="hz-cash">${money(b.cost)}</span> for <b>${esc(what)}</b>`);
+    this.hud.feed(`<b style="color:${colorFor(b.uid)}">${mine ? "You" : esc(b.name)}</b> spent <span class="hz-cash">${money(b.cost)}</span> on <b>${esc(what)}</b>`);
     if (b.item < WEAPONS.length && mine) {
       this.gun.owned.add(b.item);
       this.gun.ammo[b.item] = WEAPONS[b.item].mag;
@@ -625,6 +641,25 @@ export class Game {
       this.audio.play("revive");
     }
     if (b.item === Item.Vigor) this.me.hp = Math.min(this.maxHp, this.me.hp + 25);
+  }
+
+  /** Standing at the wall clock on the back of the stall. */
+  get nearClock(): boolean {
+    return this.me.alive && Math.hypot(this.me.x - CLOCK.x, this.me.z - CLOCK.z) <= CLOCK.reach + PLAYER_R;
+  }
+
+  /** The camp is between waves and nobody has wound the clock yet. */
+  get canWind(): boolean {
+    return this.synced && this.world.phase === Phase.Break && !this.world.phaseEnd;
+  }
+
+  /** E: wind the clock when standing at it between waves, otherwise open the shop. */
+  interact(): void {
+    if (this.nearClock && this.canWind) {
+      this.broadcast(encodeNext({ uid: this.ctx.uid, name: this.ctx.name }), false, true);
+    } else {
+      this.toggleShop();
+    }
   }
 
   /** Ask the host to spend from the pool. */
@@ -1356,10 +1391,10 @@ export class Game {
         this.hud.openChat();
         return;
       }
-      if (e.code === "Tab") e.preventDefault();
       if (e.repeat) return;
       const now = this.net.now();
-      if (e.code === "KeyB" || e.code === "Tab") this.toggleShop();
+      if (e.code === "KeyE") this.interact();
+      else if (e.code === "KeyB") this.toggleShop();
       else if (e.code === "Escape" && this.shopOpen) this.toggleShop(false);
       else if (e.code === "KeyR") this.reload(now);
       else if (e.code === "KeyQ") this.equip(this.gun.last, now);

@@ -1,10 +1,10 @@
-// Synthesised sound for Pale Horde: gunfire, groans, the shredder and a wind bed.
+// Synthesised sound for Pale Horde: gunfire, groans, the shop till, the camp clock and a wind bed.
 // No audio files, only WebAudio oscillators and filtered noise.
 
 export type Sfx =
   | "pistol" | "smg" | "shotgun" | "rifle" | "flame" | "sniper" | "launcher" | "minigun" | "rail"
   | "boom" | "hit" | "head" | "kill" | "hurt" | "reload" | "empty" | "swap" | "groan" | "swipe"
-  | "shred" | "deny" | "wave" | "clear" | "down" | "revive" | "whistle" | "spin";
+  | "till" | "chime" | "deny" | "wave" | "clear" | "down" | "revive" | "whistle" | "spin";
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -188,12 +188,16 @@ export class Audio {
       case "swipe":
         this.hiss(1400, 1, 0.18, 0.4 * v, "bandpass", 0, 400);
         break;
-      case "shred":
-        // Paper through teeth: a buzzing motor, crinkle and a bell.
-        this.tone("sawtooth", 70, 55, 0.7, 0.08 * v);
-        for (let i = 0; i < 7; i++) this.hiss(2500 + Math.random() * 3000, 3, 0.05, 0.25 * v, "bandpass", i * 0.07);
-        this.tone("triangle", 1568, 1568, 0.25, 0.12 * v, 0.5);
-        this.tone("triangle", 2093, 2093, 0.4, 0.12 * v, 0.58);
+      case "till":
+        // A cash drawer sliding out and its bell.
+        this.hiss(1800, 2, 0.12, 0.25 * v, "bandpass");
+        this.tone("square", 220, 180, 0.05, 0.05 * v, 0.1);
+        this.tone("triangle", 1568, 1568, 0.25, 0.12 * v, 0.14);
+        this.tone("triangle", 2093, 2093, 0.4, 0.12 * v, 0.22);
+        break;
+      case "chime":
+        // The camp clock strikes: the next wave is coming.
+        [659, 523, 587, 392].forEach((f, i) => this.tone("sine", f, f, 0.9, 0.16 * v, i * 0.32));
         break;
       case "deny":
         this.tone("square", 150, 120, 0.1, 0.06 * v);

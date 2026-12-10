@@ -1,13 +1,13 @@
 // Pale Horde's renderer: plain WebGL2, no libraries.
 //
 // The look: a field at dusk. A painted sky with paper-cut mountain layers,
-// thick mauve fog the horde walks out of, toon-banded light, ink outlines
-// from the depth buffer, and film grain on top. Glowing eyes read through
+// thick mauve fog the horde walks out of, toon-banded light and film grain
+// on top. Glowing eyes read through
 // the fog long before the bodies do.
 //
 // Passes: sky → ground → static scenery (one merged mesh) → instanced boxes
 // (zombies, survivors, the gun in your hands) → ground decals → particles and
-// beams → post (outlines, grade, grain) → a 2D canvas for names and the HUD marks.
+// beams → post (grade, grain) → a 2D canvas for names and the HUD marks.
 
 import {
   apply, clone, identity, invert, mul, perspective, program, rgb, rotateX, rotateY, rotateZ, scale, translate,
@@ -15,7 +15,10 @@ import {
 } from "../arcana3d/gl";
 import { BOUND_R, EYE, Kind, LANTERNS, MAP, POWERS, Up, WEAPONS, ZOMBIES, mulberry32, sentryPos, type Weapon } from "./data";
 import type { Game, Survivor, ZView } from "./game";
-import { PFlag } from "./wire";
+import { PFlag, Phase } from "./wire";
+
+/** Height of the clock face on the back of the shop stall. */
+const CLOCK_Y = 1.75;
 
 const FOV = 1.2;
 const NEAR = 0.05;
@@ -357,8 +360,6 @@ void main() {
 const POST_FS = /* glsl */ `#version 300 es
 precision highp float;
 uniform sampler2D uColor;
-uniform sampler2D uDepth;
-uniform vec2 uTexel;
 uniform float uTime;
 uniform float uHurt;
 uniform float uLow;
@@ -366,30 +367,14 @@ uniform float uDead;
 uniform float uFlash;
 uniform vec3 uTint;
 uniform float uTintK;
-uniform float uNear;
-uniform float uFar;
 in vec2 vUv;
 out vec4 o;
-float lin(float d) {
-  float z = d * 2.0 - 1.0;
-  return 2.0 * uNear * uFar / (uFar + uNear - z * (uFar - uNear));
-}
 float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main() {
   vec2 uv = vUv;
   vec2 c = uv - 0.5;
   float ca = 0.0012 + dot(c, c) * 0.006 + uHurt * 0.004;
   vec3 col = vec3(texture(uColor, uv - c * ca).r, texture(uColor, uv).g, texture(uColor, uv + c * ca).b);
-  // Ink outlines where the depth jumps.
-  float d0 = lin(texture(uDepth, uv).r);
-  float dl = lin(texture(uDepth, uv - vec2(uTexel.x, 0.0)).r);
-  float dr = lin(texture(uDepth, uv + vec2(uTexel.x, 0.0)).r);
-  float du = lin(texture(uDepth, uv + vec2(0.0, uTexel.y)).r);
-  float dd = lin(texture(uDepth, uv - vec2(0.0, uTexel.y)).r);
-  float diff = max(max(abs(dl - d0), abs(dr - d0)), max(abs(du - d0), abs(dd - d0)));
-  float near = min(min(d0, min(dl, dr)), min(du, dd));
-  float edge = smoothstep(0.06, 0.16, diff / max(near, 0.05)) * (1.0 - smoothstep(25.0, 75.0, near));
-  col = mix(col, vec3(0.09, 0.06, 0.11), edge * 0.85);
   // Grade: cool shadows, warm highlights, a little lift.
   float l = dot(col, vec3(0.299, 0.587, 0.114));
   col = mix(col * vec3(0.92, 0.98, 1.08), col * vec3(1.06, 1.0, 0.92), smoothstep(0.2, 0.8, l));
@@ -583,7 +568,7 @@ export class View {
   /** White-out from a nuke, 0..1. */
   private flash = 0;
   private swap = 0;
-  private roller = 0;
+  private clockHand = 0;
   private sun: Vec3;
   private lightDir: Vec3;
   private zcol = new Map<number, { skin: Vec3; cloth: Vec3; pants: Vec3; eyes: Vec3 }>();
@@ -801,7 +786,7 @@ export class View {
           g.box(at(base, 0, 0.5, 0, 1.1, 1.0, 1.1), wood);
           for (const [x, z] of [[-0.53, -0.53], [0.53, -0.53], [-0.53, 0.53], [0.53, 0.53]]) g.box(at(base, x, 0.5, z, 0.1, 1.02, 0.1), dark);
           g.box(at(base, 0, 1.0, 0, 1.14, 0.06, 0.2), dark);
-          // Bundles of cash waiting for the shredder.
+          // Bundles of cash.
           for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.3, 1.08, 0.25, 0.26, 0.1, 0.14), rgb(k % 2 ? "#9bbf7e" : "#c8dca8"));
           break;
         }
@@ -821,27 +806,67 @@ export class View {
         }
       }
     }
-    // The money shredder in the middle of the camp.
-    const o = identity();
-    const body = rgb("#2f4650");
-    const brass = rgb("#c9a45c");
-    for (const [x, z] of [[-0.85, -0.55], [0.85, -0.55], [-0.85, 0.55], [0.85, 0.55]]) g.box(at(o, x, 0.15, z, 0.2, 0.3, 0.2), rgb("#1f2a30"));
-    g.box(at(o, 0, 0.8, 0, 2.0, 1.0, 1.4), body);
-    g.box(at(o, 0, 1.45, 0, 2.2, 0.3, 1.6), rgb("#3d5a63"));
-    g.box(at(o, 0, 1.3, 0, 2.24, 0.06, 1.64), brass);
-    g.add(frustumTris(4, 1.6), scale(rotateY(translate(clone(o), 0, 1.6, 0), Math.PI / 4), 0.65, 0.55, 0.45), brass, 0, [0, 0.4, 0]);
-    g.box(at(o, 0, 0.85, 0.71, 1.1, 0.42, 0.04), rgb("#9fe08a"), 0.7);
-    g.box(at(o, 0, 0.85, 0.72, 1.2, 0.5, 0.02), rgb("#1b2326"));
-    g.box(at(o, 0.75, 2.0, -0.45, 0.24, 1.0, 0.24), rgb("#232b2f"));
-    g.box(at(o, 0.75, 2.55, -0.45, 0.32, 0.1, 0.32), brass);
-    // A heap of shredded paper at its feet.
-    for (let k = 0; k < 22; k++) {
-      const a = rnd() * Math.PI * 2;
-      const r = 1.3 + rnd() * 0.9;
-      const m = rotateY(translate(identity(), Math.cos(a) * r, 0.04, Math.sin(a) * r), rnd() * 3);
-      g.box(at(m, 0, 0, 0, 0.5 * (0.5 + rnd()), 0.06, 0.16), rgb(rnd() < 0.5 ? "#c8dca8" : "#e6e0c6"));
-    }
+    this.buildStall(g);
     return g;
+  }
+
+  /** The shop stall in the middle of the camp: a counter under a striped awning, the wall clock on its back. */
+  private buildStall(g: Geo): void {
+    const o = identity();
+    const wood = rgb("#7d5b3b");
+    const dark = rgb("#4e3826");
+    const brass = rgb("#c9a45c");
+    // A plank floor, four posts and the back wall.
+    g.box(at(o, 0, 0.05, 0, 2.3, 0.1, 1.7), rgb("#5a4030"));
+    for (const x of [-1.08, 1.08]) {
+      g.box(at(o, x, 1.25, 0.75, 0.14, 2.5, 0.14), dark);
+      g.box(at(o, x, 1.45, -0.7, 0.14, 2.9, 0.14), dark);
+    }
+    g.box(at(o, 0, 1.4, -0.7, 2.16, 2.6, 0.1), rgb("#6b4a32"));
+    // Shelves of stock on the inside of the back wall.
+    for (const y of [1.35, 1.9]) {
+      g.box(at(o, 0, y, -0.52, 2.0, 0.06, 0.3), wood);
+      for (let k = 0; k < 6; k++) {
+        const h = 0.16 + ((k * 7) % 3) * 0.06;
+        g.box(at(o, -0.8 + k * 0.32, y + 0.03 + h / 2, -0.52, 0.2, h, 0.2), rgb(["#6f7a46", "#b5893e", "#8a3f33", "#4f6a70"][(k + (y > 1.5 ? 1 : 0)) % 4]));
+      }
+    }
+    // The counter, with a painted board and the goods on top.
+    g.box(at(o, 0, 0.55, 0.55, 2.16, 1.0, 0.45), wood);
+    g.box(at(o, 0, 1.08, 0.58, 2.3, 0.07, 0.56), rgb("#a07a50"));
+    g.box(at(o, 0, 0.62, 0.785, 1.5, 0.32, 0.02), rgb("#e8d9b5"));
+    g.box(at(o, 0, 0.62, 0.79, 0.34, 0.2, 0.02), rgb("#c8553d"));
+    g.box(at(o, -0.7, 1.2, 0.55, 0.36, 0.18, 0.26), brass);
+    g.box(at(o, -0.7, 1.3, 0.55, 0.3, 0.04, 0.2), rgb("#8a6c34"));
+    g.box(at(o, 0.1, 1.15, 0.5, 0.8, 0.07, 0.12), rgb("#2b2826"));
+    g.box(at(o, 0.3, 1.13, 0.5, 0.18, 0.12, 0.08), rgb("#4b3d31"));
+    for (let k = 0; k < 3; k++) g.box(at(o, 0.75, 1.17 + k * 0.1, 0.6, 0.3, 0.1, 0.2), rgb(k % 2 ? "#6f7a46" : "#5d6a3e"));
+    // A striped awning sloping down to the front, with a scalloped edge.
+    const slope = Math.atan2(0.5, 1.85);
+    const len = Math.hypot(0.5, 1.85) + 0.15;
+    for (let k = 0; k < 6; k++) {
+      const x = -1.0 + k * 0.4;
+      const c = rgb(k % 2 ? "#efe3c8" : "#c8553d");
+      g.box(at(rotateX(translate(clone(o), x, 2.72, 0.12), slope), 0, 0, 0, 0.4, 0.05, len), c);
+      g.box(at(o, x, 2.36, 1.08, 0.4, 0.2, 0.03), c);
+    }
+    // A brass coin on a board above the awning: the shop sign.
+    g.box(at(o, 0, 3.15, -0.72, 1.2, 0.46, 0.08), dark);
+    g.add(frustumTris(16, 1), scale(rotateX(translate(clone(o), 0, 3.15, -0.68), Math.PI / 2), 0.17, 0.05, 0.17), brass, 0.35, [0, 0.5, 0]);
+
+    // The wall clock on the back. Its hands are drawn every frame.
+    const back = rotateX(translate(clone(o), 0, CLOCK_Y, -0.75), -Math.PI / 2);
+    g.add(frustumTris(24, 1), scale(clone(back), 0.52, 0.06, 0.52), brass, 0, [0, 0.5, 0]);
+    g.add(frustumTris(24, 1), scale(clone(back), 0.45, 0.08, 0.45), rgb("#f1e6c8"), 0.25, [0, 0.5, 0]);
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const m = rotateZ(translate(clone(o), 0, CLOCK_Y, -0.835), a);
+      g.box(at(m, 0, 0.36, 0, k % 3 ? 0.03 : 0.05, k % 3 ? 0.06 : 0.1, 0.01), rgb("#2a221c"));
+    }
+    // A little bell on top and a pendulum case below.
+    g.add(frustumTris(10, 0.35), scale(translate(clone(o), 0, CLOCK_Y + 0.55, -0.82), 0.16, 0.22, 0.16), brass, 0, [0, 0.4, 0]);
+    g.box(at(o, 0, CLOCK_Y - 0.82, -0.8, 0.4, 0.7, 0.1), dark);
+    g.box(at(o, 0, CLOCK_Y - 0.82, -0.86, 0.3, 0.58, 0.02), rgb("#2a221c"));
   }
 
   // ---- effects API (called by the game) ------------------------------------------------------
@@ -984,21 +1009,21 @@ export class View {
     this.decal(x, z, 2, 2.6);
   }
 
-  /** Bills fly out of the shredder: the pool was spent. */
-  shred(cost: number): void {
-    // Big spenders get a big burst, but a buying spree must not bury the screen in paper.
-    let paper = 0;
-    for (const p of this.particles) if (p.kind === 1) paper++;
-    const n = Math.min(Math.max(24, Math.min(160, Math.round(Math.log10(1 + cost) * 30))), Math.max(0, 320 - paper));
+  /** Coins jump off the shop counter: the pool was spent. */
+  purchase(cost: number): void {
+    // A small burst that grows with the price, but a buying spree must not bury the counter.
+    let coins = 0;
+    for (const p of this.particles) if (p.kind === 1) coins++;
+    const n = Math.min(Math.max(8, Math.min(40, Math.round(Math.log10(1 + cost) * 6))), Math.max(0, 120 - coins));
     for (let i = 0; i < n; i++) {
       this.emit({
-        x: (Math.random() - 0.5) * 0.6, y: 2.1, z: (Math.random() - 0.5) * 0.4,
-        vx: (Math.random() - 0.5) * 5, vy: 4 + Math.random() * 6, vz: (Math.random() - 0.5) * 5,
-        life: 2.5 + Math.random() * 2, size: 0.12, c: rgb(["#c8dca8", "#9bbf7e", "#e6e0c6"][i % 3]), a: 1, kind: 1,
-        drag: 1.4, grav: 2.2, spin: (Math.random() - 0.5) * 12,
+        x: -0.7 + (Math.random() - 0.5) * 0.3, y: 1.3, z: 0.55 + (Math.random() - 0.5) * 0.2,
+        vx: (Math.random() - 0.5) * 2.5, vy: 2.5 + Math.random() * 2.5, vz: 0.5 + Math.random() * 1.5,
+        life: 1.2 + Math.random() * 0.6, size: 0.07, c: rgb(["#ffd36b", "#e8b84a", "#fff0b0"][i % 3]), a: 1, kind: 1,
+        drag: 0.6, grav: 9, spin: (Math.random() - 0.5) * 20,
       });
     }
-    this.light(0, 2.4, 0, "#b8ff9a", 12, 600);
+    this.light(-0.7, 1.6, 0.8, "#ffd27a", 8, 500);
   }
 
   /** Chain lightning: jagged bolts between zombies. */
@@ -1094,13 +1119,13 @@ export class View {
     this.updateGun(now, dt);
     this.updateEffects(now, dt);
 
-    // Instances: zombies, survivors, the gun, shredder rollers.
+    // Instances: zombies, survivors, the gun, the clock hands.
     this.nInst = 0;
     this.glows.length = 0;
     this.frameDecals.length = 0;
     for (const z of game.zviews.values()) this.drawZombie(z, now);
     for (const s of game.survivors.values()) if (game.net.peers.has(s.id)) this.drawSurvivor(s);
-    this.drawRollers(now, dt);
+    this.drawClock(now, dt);
     this.drawSentries(now);
     this.drawPickups(now);
     if (me.alive) this.drawGun();
@@ -1123,7 +1148,8 @@ export class View {
       const f = 0.85 + 0.15 * Math.sin(now * 0.011 + x * 3);
       lights.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
     }
-    lights.push({ x: 0, y: 1.2, z: 1.2, r: 6, c: shade(rgb("#9fe08a"), 0.6 + (now - game.shredAt < 1500 ? 1.2 : 0)) });
+    lights.push({ x: 0, y: 2.0, z: 1.3, r: 6, c: shade(rgb("#ffcf8a"), 0.7 + (now - game.boughtAt < 1500 ? 0.8 : 0)) });
+    if (game.canWind) lights.push({ x: 0, y: CLOCK_Y, z: -1.5, r: 5, c: shade(rgb("#ffe3a0"), 0.45 + 0.2 * Math.sin(now / 250)) });
     for (const p of game.world.pickups.slice(0, 3)) {
       lights.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
     }
@@ -1270,10 +1296,6 @@ export class View {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
     gl.uniform1i(this.post.u("uColor"), 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.depthTex);
-    gl.uniform1i(this.post.u("uDepth"), 1);
-    gl.uniform2f(this.post.u("uTexel"), 1 / this.fw, 1 / this.fh);
     gl.uniform1f(this.post.u("uTime"), now % 1e6);
     gl.uniform1f(this.post.u("uHurt"), game.hurt);
     gl.uniform1f(this.post.u("uLow"), me.alive ? Math.max(0, 1 - me.hp / (game.maxHp * 0.35)) : 0);
@@ -1282,8 +1304,6 @@ export class View {
     const tint = this.buffTint(now);
     gl.uniform3fv(this.post.u("uTint"), tint.c);
     gl.uniform1f(this.post.u("uTintK"), tint.k);
-    gl.uniform1f(this.post.u("uNear"), NEAR);
-    gl.uniform1f(this.post.u("uFar"), FAR);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
@@ -1454,18 +1474,26 @@ export class View {
     this.frameDecals.push({ x: r.x, z: r.z, size: 0.75, rot: 0, c: INK, a: 0.35, kind: 0, born: 0 });
   }
 
-  private drawRollers(now: number, dt: number): void {
-    const busy = now - this.game.shredAt < 1600;
-    this.roller += dt * (busy ? 18 : 1.2);
-    for (const side of [-1, 1]) {
-      const m = rotateX(translate(identity(), 0, 1.92, side * 0.13), this.roller * side);
-      this.push(at(m, 0, 0, 0, 1.0, 0.16, 0.16), rgb("#8a9aa0"));
-      this.push(at(m, 0, 0, 0, 1.02, 0.05, 0.2), rgb("#c9a45c"));
+  /** The hands of the wall clock: they spin once someone winds it, and it glows while it waits. */
+  private drawClock(now: number, dt: number): void {
+    const w = this.game.world;
+    const counting = w.phase === Phase.Break && w.phaseEnd > 0;
+    this.clockHand += dt * (counting ? 14 : 0.25);
+    const hands: [number, number, number, number][] = [
+      [this.clockHand / 12, 0.24, 0.05, -0.855],
+      [this.clockHand, 0.36, 0.03, -0.865],
+    ];
+    for (const [a, len, wid, z] of hands) {
+      const m = rotateZ(translate(identity(), 0, CLOCK_Y, z), a);
+      this.push(at(m, 0, len / 2, 0, wid, len, 0.015), rgb("#2a221c"));
     }
-    if (busy && Math.random() < 0.5) this.glows.push({ x: 0, y: 2.1, z: 0, s: 1.2, c: rgb("#b8ff9a"), a: 0.4 });
+    this.push(at(identity(), 0, CLOCK_Y, -0.875, 0.06, 0.06, 0.02), rgb("#c9a45c"));
+    if (this.game.canWind) {
+      this.glows.push({ x: 0, y: CLOCK_Y, z: -0.95, s: 1.2, c: rgb("#ffe3a0"), a: 0.16 + 0.08 * Math.sin(now / 250) });
+    }
   }
 
-  /** The team's sentry turrets around the shredder. */
+  /** The team's sentry turrets around the camp. */
   private drawSentries(now: number): void {
     const n = Math.min(6, this.game.world.upgrades[Up.Sentry] ?? 0);
     const metal = rgb("#3d4a52");

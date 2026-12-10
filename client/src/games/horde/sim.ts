@@ -7,7 +7,7 @@
 // progress (kills, ash, best wave, victory) is kept in shared room state.
 
 import {
-  ATTACK_CD, ATTACK_WINDUP, MAP, type Obstacle, BREAK_S, COMBO_MS, FAR_DIST, FAR_SPEED, FIRST_BREAK_S, GOAL, Item, OVER_S, PICKUP_LIFE,
+  ATTACK_CD, ATTACK_WINDUP, MAP, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
   PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES, UPGRADES,
   UPGRADE_SLOTS, Up, WEAPONS, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
   comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, pickKind, resolve, rollPower, sentryPos, waveBonus,
@@ -49,12 +49,16 @@ export interface Target {
   name: string;
 }
 
-/** What outlives a stand, kept in the room's shared state. */
+/** The room's progress, kept in shared state. A fallen stand only sends the horde back to wave zero. */
 export interface Saved {
   total: number;
   ash: number;
   best: number;
   won: boolean;
+  pool?: number;
+  upgrades?: number[];
+  /** Weapons each player has bought, by uid. */
+  arms?: Record<string, number[]>;
 }
 
 export interface HostIO {
@@ -108,7 +112,7 @@ function blocker(x: number, z: number, dx: number, dz: number, dist: number, r: 
 
 // ---- finding the way through the camp ----------------------------------------------
 //
-// The camp is cluttered (a broken ring of sandbags, crates, the shredder), and
+// The camp is cluttered (a broken ring of sandbags, crates, the shop stall), and
 // greedy steering gets stuck on its concave walls. Within NAV_R of the middle,
 // zombies follow a flow field: a breadth-first search over a 0.5 m grid from
 // each player's cell, refreshed twice a second. Out in the field the obstacles
@@ -236,6 +240,8 @@ export class Director {
   won = false;
   buffs: [number, number, number] = [0, 0, 0];
   pickups: Pickup[] = [];
+  /** Weapons each player has bought, by uid. */
+  arms: Record<string, number[]> = {};
   private spawnedThisWave = 0;
   /** Zombies held back for the wave's surge (0 = none, or it has happened). */
   private surge = 0;
@@ -253,13 +259,15 @@ export class Director {
   private fields = new Map<number, { at: number; x: number; z: number; f: Int16Array }>();
 
   constructor(private io: HostIO) {
-    this.phaseEnd = io.now() + FIRST_BREAK_S * 1000;
     const s = io.load();
     if (s) {
       this.total = s.total || 0;
       this.ash = s.ash || 0;
       this.best = s.best || 0;
       this.won = !!s.won;
+      if (typeof s.pool === "number" && s.pool >= 0) this.pool = s.pool;
+      if (Array.isArray(s.upgrades)) this.upgrades = Array.from({ length: UPGRADE_SLOTS }, (_, i) => Number(s.upgrades![i]) || 0);
+      if (s.arms && typeof s.arms === "object") this.arms = { ...s.arms };
     }
   }
 
@@ -269,7 +277,8 @@ export class Director {
     this.run = s.run;
     this.phase = s.phase;
     this.wave = s.wave;
-    this.phaseEnd = Math.max(s.phaseEnd, now + 3000);
+    // A break with no end is waiting for someone to wind the clock.
+    this.phaseEnd = s.phase === Phase.Break && !s.phaseEnd ? 0 : Math.max(s.phaseEnd, now + 3000);
     this.pool = s.pool;
     this.upgrades = Array.from({ length: UPGRADE_SLOTS }, (_, i) => s.upgrades[i] ?? 0);
     this.total = Math.max(this.total, s.total);
@@ -362,6 +371,7 @@ export class Director {
       case Power.Cash:
         amount = Math.round(800 * cashScale(Math.max(1, this.wave)) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash));
         this.pool += amount;
+        this.dirty = true;
         break;
       case Power.Double:
         this.buffs[0] = Math.max(now, this.buffs[0]) + POWERS[Power.Double].ms;
@@ -382,6 +392,14 @@ export class Director {
       for (const z of [...this.zombies]) this.kill(z, by, false, W_NUKE);
       this.nuking = false;
     }
+    this.snapshot(now);
+  }
+
+  /** Someone wound the clock: the next wave comes after a short countdown. */
+  next(): void {
+    if (this.phase !== Phase.Break || this.phaseEnd) return;
+    const now = this.io.now();
+    this.phaseEnd = now + COUNTDOWN_S * 1000;
     this.snapshot(now);
   }
 
@@ -406,9 +424,14 @@ export class Director {
     if (cost > this.pool || this.phase === Phase.Over) return;
     this.pool -= cost;
     if (up) this.upgrades[up.slot] = level;
+    if (b.item < WEAPONS.length && b.uid) {
+      const owned = this.arms[b.uid] ?? [];
+      if (!owned.includes(b.item)) this.arms[b.uid] = [...owned, b.item];
+    }
     if (b.item === Item.Mortar) this.callMortar(buyer, now);
     this.io.broadcast(encodeBought({ item: b.item, buyer, cost, pool: this.pool, level, name: b.name, uid: b.uid }));
     this.snapshot(now);
+    this.save(now);
   }
 
   private callMortar(owner: number, now: number): void {
@@ -433,7 +456,7 @@ export class Director {
 
     switch (this.phase) {
       case Phase.Break:
-        if (now >= this.phaseEnd) this.startWave(now, players);
+        if (this.phaseEnd && now >= this.phaseEnd) this.startWave(now, players);
         break;
       case Phase.Wave:
         if (targets.length && !alive.length) {
@@ -444,11 +467,9 @@ export class Director {
         if (this.toSpawn <= 0 && !this.zombies.length) {
           this.pool += waveBonus(this.wave) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash);
           this.phase = Phase.Break;
-          this.phaseEnd = now + BREAK_S * 1000;
-          if (this.wave > this.best) {
-            this.best = this.wave;
-            this.dirty = true;
-          }
+          this.phaseEnd = 0;
+          this.dirty = true;
+          if (this.wave > this.best) this.best = this.wave;
         }
         break;
       case Phase.Over:
@@ -716,11 +737,10 @@ export class Director {
     this.save(now);
   }
 
+  /** Back to wave zero. The pool, upgrades, weapons and the count all carry over. */
   private reset(now: number): void {
     this.run = (this.run + 1) & 0xffff || 1;
     this.wave = 0;
-    this.pool = START_POOL;
-    this.upgrades = new Array(UPGRADE_SLOTS).fill(0);
     this.zombies = [];
     this.mortars = [];
     this.blasts = [];
@@ -729,13 +749,17 @@ export class Director {
     this.toSpawn = 0;
     this.runKills = 0;
     this.phase = Phase.Break;
-    this.phaseEnd = now + FIRST_BREAK_S * 1000;
+    this.phaseEnd = 0;
+    this.save(now);
   }
 
   private save(now: number): void {
     this.lastSave = now;
     this.dirty = false;
-    this.io.save({ total: this.total, ash: this.ash, best: this.best, won: this.won });
+    this.io.save({
+      total: this.total, ash: this.ash, best: this.best, won: this.won,
+      pool: Math.floor(this.pool), upgrades: [...this.upgrades], arms: this.arms,
+    });
   }
 
   snapshot(now: number): void {

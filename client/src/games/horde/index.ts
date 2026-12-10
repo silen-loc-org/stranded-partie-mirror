@@ -6,14 +6,14 @@ export const horde: GameModule = {
   title: "Pale Horde",
   tagline: "Hold the camp. Share the money.",
   description:
-    "A co-op shooter at dusk. The horde climbs out of the earth far off in the fog and walks on your camp. Every kill pays into one shared pool, and anyone can shred it on nine weapons, team upgrades or a mortar strike. Hold out as many waves as you can. Needs WebGL2, a mouse and a keyboard.",
+    "A co-op shooter at dusk. The horde climbs out of the earth far off in the fog and walks on your camp. Every kill pays into one shared pool, and anyone can spend it at the camp shop on nine weapons, team upgrades or a mortar strike. Wind the clock when the camp is ready for the next wave. Needs WebGL2, a mouse and a keyboard.",
   maxPlayers: 8,
   accent: "#e59a7a",
   controls: [
     ["Mouse", "look & shoot"],
     ["WASD", "move"],
     ["R", "reload"],
-    ["B", "shared shop"],
+    ["E", "shop · clock"],
   ],
   mount(ctx) {
     if (!document.createElement("canvas").getContext("webgl2")) return unsupported(ctx.root, ctx.exit);

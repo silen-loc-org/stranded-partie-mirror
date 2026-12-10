@@ -1,4 +1,5 @@
 import type { Partie } from "../net";
+import type { PerfProbe } from "../perf";
 
 export interface GameContext {
   net: Partie;
@@ -9,6 +10,11 @@ export interface GameContext {
   /** Stable random id of this browser. */
   uid: string;
   room: string;
+  /**
+   * Times the game's own work for the perf overlay and the benchmark. Call `begin()` at the top of the
+   * frame callback and `mark("update")`, `mark("render")`, … after each phase. Cheap enough to leave in.
+   */
+  perf: PerfProbe;
   /** Return to the dashboard. */
   exit(): void;
 }

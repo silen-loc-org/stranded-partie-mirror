@@ -3089,3 +3089,48 @@ body[data-view="game"] .toast.show {
   width: 7px;
   height: 7px;
 }
+
+/* ==== perf overlay (toggle with `, or ?perf) ============================== */
+
+.perf-hud {
+  position: fixed;
+  top: 50%;
+  right: 8px;
+  z-index: 1000;
+  transform: translateY(-50%);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(8, 8, 12, 0.78);
+  color: #e6e6ea;
+  pointer-events: none;
+  font: 11px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+
+.perf-hud pre {
+  margin: 0 0 6px;
+  font: inherit;
+  white-space: pre;
+}
+
+.perf-hud canvas {
+  display: block;
+  width: 240px;
+  height: 48px;
+}
+
+.perf-hud .warn {
+  color: #f0c060;
+}
+
+.perf-hud .bad {
+  color: #ff6b5a;
+}
+
+@media (max-width: 560px) {
+  .perf-hud {
+    top: auto;
+    bottom: 8px;
+    transform: none;
+    font-size: 9px;
+  }
+}

@@ -75,6 +75,75 @@ type Events = {
 
 type Handler<T> = (value: T) => void;
 
+const PING_LOST_MS = 5000;
+const LATENCY_SAMPLES = 64;
+
+/** Traffic and latency counters, read by the perf monitor (`perf.ts`). */
+export class NetStats {
+  /** Messages and bytes over the socket since the page loaded (text frames counted by length). */
+  readonly counters = { msgsIn: 0, msgsOut: 0, bytesIn: 0, bytesOut: 0 };
+  /** Recent raw round-trip times in ms, newest last. */
+  pings: number[] = [];
+  /** Pings that got no answer within 5 s. */
+  lost = 0;
+  /** Recent relay→here delays of live events in ms, until the game's handler starts (rests on the clock sync). */
+  delays: number[] = [];
+  /** Set by the perf monitor: told how long each incoming message took to handle (the game's handlers included). */
+  onWork: ((ms: number) => void) | null = null;
+  private pending = new Set<number>();
+
+  sentPing(c: number): void {
+    for (const sent of this.pending) {
+      if (c - sent < PING_LOST_MS) break;
+      this.pending.delete(sent);
+      this.lost++;
+    }
+    this.pending.add(c);
+  }
+
+  gotPong(c: number, rtt: number): void {
+    // The relay parses and re-prints `c`, which can move it by a rounding step; match loosely.
+    for (const sent of this.pending.keys()) {
+      if (Math.abs(sent - c) > 0.001) continue;
+      this.pending.delete(sent);
+      push(this.pings, rtt);
+      return;
+    }
+  }
+
+  eventDelay(ms: number): void {
+    push(this.delays, ms);
+  }
+
+  /** A new socket: unanswered pings went down with the old one and are not counted as lost. */
+  reconnected(): void {
+    this.pending.clear();
+  }
+
+  resetLatency(): void {
+    this.pings = [];
+    this.delays = [];
+    this.lost = 0;
+  }
+
+  /** Median and p95 round trip, and jitter (mean change between consecutive pings). */
+  pingStats(): { median: number; p95: number; jitter: number } {
+    const sorted = [...this.pings].sort((a, b) => a - b);
+    let jitter = 0;
+    for (let i = 1; i < this.pings.length; i++) jitter += Math.abs(this.pings[i] - this.pings[i - 1]);
+    return {
+      median: sorted[Math.floor(sorted.length / 2)] ?? 0,
+      p95: sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))] ?? 0,
+      jitter: this.pings.length > 1 ? jitter / (this.pings.length - 1) : 0,
+    };
+  }
+}
+
+function push(ring: number[], v: number): void {
+  ring.push(v);
+  if (ring.length > LATENCY_SAMPLES) ring.shift();
+}
+
 const ROUTE_OTHERS = 0;
 const ROUTE_ALL = 1;
 const ROUTE_DIRECT = 2;
@@ -87,8 +156,10 @@ export class Partie {
   peers = new Map<number, PeerInfo>();
   state: Record<string, unknown> = {};
   room: { game: string; room: string; max?: number } | null = null;
-  /** Best measured round-trip time in ms. */
+  /** Best round-trip time in ms of the last 12 pings (what the clock sync trusts; hides spikes, see `stats`). */
   rtt = 0;
+  /** Traffic and latency measurements for the perf monitor. */
+  readonly stats = new NetStats();
   /** Newest persisted sequence seen in the current room. */
   lastSeq = 0;
   /** Admin mode: this connection may delete any room. */
@@ -142,7 +213,19 @@ export class Partie {
     const ws = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(this.token)}`);
     ws.binaryType = "arraybuffer";
     this.ws = ws;
-    ws.onmessage = (e) => (typeof e.data === "string" ? this.onText(e.data) : this.onBinary(new Uint8Array(e.data)));
+    ws.onmessage = (e) => {
+      const t0 = performance.now();
+      const c = this.stats.counters;
+      c.msgsIn++;
+      if (typeof e.data === "string") {
+        c.bytesIn += e.data.length;
+        this.onText(e.data);
+      } else {
+        c.bytesIn += (e.data as ArrayBuffer).byteLength;
+        this.onBinary(new Uint8Array(e.data));
+      }
+      this.stats.onWork?.(performance.now() - t0);
+    };
     ws.onclose = (e) => this.onClose(e);
   }
 
@@ -170,11 +253,23 @@ export class Partie {
   }
 
   private raw(msg: object): void {
-    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const text = JSON.stringify(msg);
+    this.stats.counters.msgsOut++;
+    this.stats.counters.bytesOut += text.length;
+    this.ws.send(text);
+  }
+
+  /** `stamps`: live events arrive with the relay's receive time, for `stats.delays`. */
+  private hello(): void {
+    this.raw({ t: "hello", name: this.name, uid: this.uid, stamps: true });
   }
 
   private ping(): void {
-    this.raw({ t: "ping", c: performance.now() });
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    const c = performance.now();
+    this.stats.sentPing(c);
+    this.raw({ t: "ping", c });
   }
 
   private onText(text: string): void {
@@ -185,7 +280,8 @@ export class Partie {
         this.retry = 0;
         this.offset = msg.now - performance.now();
         this.samples = [];
-        this.raw({ t: "hello", name: this.name, uid: this.uid });
+        this.stats.reconnected();
+        this.hello();
         this.setStatus("online");
         let burst = 0;
         this.ping();
@@ -207,6 +303,7 @@ export class Partie {
       case "pong": {
         const now = performance.now();
         const rtt = now - msg.c;
+        this.stats.gotPong(msg.c, rtt);
         this.samples.push({ rtt, offset: msg.s - (msg.c + rtt / 2) });
         if (this.samples.length > 12) this.samples.shift();
         const best = this.samples.reduce((a, b) => (b.rtt < a.rtt ? b : a));
@@ -287,10 +384,16 @@ export class Partie {
     const kind = b[0];
     if (kind === 0) {
       this.emit("event", { from: view.getUint16(1, true), data: b.subarray(3), replay: false });
+    } else if (kind === 3) {
+      // A live event stamped by the relay; games see it exactly like kind 0.
+      this.stats.eventDelay(this.now() - view.getFloat64(3, true));
+      this.emit("event", { from: view.getUint16(1, true), data: b.subarray(11), replay: false });
     } else if (kind === 1) {
       const seq = Number(view.getBigUint64(3, true));
+      const at = view.getFloat64(11, true);
       this.lastSeq = Math.max(this.lastSeq, seq);
-      this.emit("event", { from: view.getUint16(1, true), seq, at: view.getFloat64(11, true), data: b.subarray(19), replay: this.replaying });
+      if (!this.replaying) this.stats.eventDelay(this.now() - at);
+      this.emit("event", { from: view.getUint16(1, true), seq, at, data: b.subarray(19), replay: this.replaying });
     } else if (kind === 2) {
       const count = view.getUint32(1, true);
       let at = 5;
@@ -338,6 +441,8 @@ export class Partie {
       frame[0] = (opts.echo ? ROUTE_ALL : ROUTE_OTHERS) | (opts.persist ? FLAG_PERSIST : 0);
       frame.set(payload, 1);
     }
+    this.stats.counters.msgsOut++;
+    this.stats.counters.bytesOut += frame.length;
     this.ws.send(frame);
   }
 
@@ -376,6 +481,6 @@ export class Partie {
 
   setName(name: string): void {
     this.name = name;
-    this.raw({ t: "hello", name, uid: this.uid });
+    this.hello();
   }
 }

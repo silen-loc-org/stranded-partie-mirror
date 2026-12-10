@@ -211,7 +211,7 @@ export class Board {
       const idle = performance.now() - this.camera.lastInput > 6000 && !this.hasSelection() && document.activeElement !== this.input;
       this.swayAmt += ((idle ? 1 : 0) - this.swayAmt) * 0.02;
       return { yaw: Math.sin(t * 0.21) * 4 * this.swayAmt, pitch: Math.sin(t * 0.13 + 1) * 1.6 * this.swayAmt };
-    });
+    }, ctx.perf);
 
     // Frame things between the top bar (and its hint line) and the composer.
     this.camera.insets = () => {

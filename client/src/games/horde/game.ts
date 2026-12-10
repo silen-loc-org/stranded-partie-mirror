@@ -1288,6 +1288,8 @@ export class Game {
   private frame = (ts: number): void => {
     if (this.stopped) return;
     this.raf = requestAnimationFrame(this.frame);
+    const perf = this.ctx.perf;
+    perf.begin();
     const dt = Math.min(0.05, this.lastFrame ? (ts - this.lastFrame) / 1000 : 0.016);
     this.lastFrame = ts;
     const now = this.net.now();
@@ -1295,6 +1297,8 @@ export class Game {
       this.director.tick(now, dt);
       this.syncFromDirector(now);
     } else this.interpolate(now);
+    // The host runs the whole horde, so this phase is what separates host from guest.
+    perf.mark(this.director ? "horde" : "interp");
     this.updateMe(dt, now);
     this.updateSurvivors(now, dt);
     this.updateGrenades(dt, now);
@@ -1325,8 +1329,11 @@ export class Game {
     this.gun.flash = Math.max(0, this.gun.flash - dt * 14);
     this.shake *= Math.pow(0.02, dt);
     this.hurt = Math.max(0, this.hurt - dt * 1.4);
+    perf.mark("update");
     this.view.draw(now, dt);
+    perf.mark("render");
     this.hud.update(now);
+    perf.mark("hud");
   };
 
   private backgroundTick(): void {
@@ -1336,6 +1343,7 @@ export class Game {
       return;
     }
     if (!this.director) return;
+    this.ctx.perf.begin();
     let left = Math.min(2, (now - (this.lastBg || now)) / 1000);
     this.lastBg = now;
     while (left > 0) {
@@ -1345,6 +1353,7 @@ export class Game {
     }
     this.syncFromDirector(now);
     if (now - this.lastSend >= SEND_INTERVAL) this.sendState(now);
+    this.ctx.perf.mark("background");
   }
 
   // ---- input ----------------------------------------------------------------------

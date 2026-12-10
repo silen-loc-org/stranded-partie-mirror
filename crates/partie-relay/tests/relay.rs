@@ -332,6 +332,52 @@ async fn relays_persists_and_catches_up() {
 }
 
 #[tokio::test]
+async fn stamps_live_events_for_clients_that_ask() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path()).await;
+    let mut a = Client::connect(&server, "Ada").await;
+    let mut b = Client::connect(&server, "Bo").await;
+    b.send(json!({ "t": "hello", "name": "Bo", "uid": "uid-Bo", "stamps": true }))
+        .await;
+    a.join("main", None).await;
+    b.join("main", None).await;
+    assert_eq!(a.json().await["t"], "peer_joined");
+
+    let unix_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            * 1000.0
+    };
+    let before = unix_ms();
+    a.send_bin(&[0, 7]).await;
+    let frame = b.bin().await;
+    let after = unix_ms();
+    assert_eq!(
+        &frame[..3],
+        &[3, a.id.to_le_bytes()[0], a.id.to_le_bytes()[1]]
+    );
+    let at = f64::from_le_bytes(frame[3..11].try_into().unwrap());
+    assert!(
+        before - 1.0 <= at && at <= after + 1.0,
+        "{before} <= {at} <= {after}"
+    );
+    assert_eq!(&frame[11..], &[7]);
+
+    // A did not ask, so it still gets plain live frames, also when sent directly.
+    let [lo, hi] = b.id.to_le_bytes();
+    b.send_bin(&[0, 8]).await;
+    assert_eq!(a.bin().await, vec![0, lo, hi, 8]);
+    let [alo, ahi] = a.id.to_le_bytes();
+    a.send_bin(&[2, lo, hi, 9]).await;
+    assert_eq!(b.bin().await[0], 3);
+    b.send_bin(&[2, alo, ahi, 10]).await;
+    assert_eq!(a.bin().await, vec![0, lo, hi, 10]);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn history_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path()).await;

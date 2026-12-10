@@ -13,7 +13,12 @@
 //! KIND_LIVE    [0] [from u16] [payload ...]
 //! KIND_EVENT   [1] [from u16] [seq u64] [at f64] [payload ...]
 //! KIND_HISTORY [2] [count u32] { [from u16] [seq u64] [at f64] [len u32] [payload] } * count
+//! KIND_LIVE_AT [3] [from u16] [at f64] [payload ...]
 //! ```
+//!
+//! `KIND_LIVE_AT` replaces `KIND_LIVE` for clients that asked for it in their
+//! `hello` (`stamps: true`): the same ephemeral event plus the relay's receive
+//! time, so clients can measure how long events take to reach them.
 
 use thiserror::Error;
 
@@ -36,6 +41,8 @@ pub const KIND_LIVE: u8 = 0;
 pub const KIND_EVENT: u8 = 1;
 /// Relay → client: a batch of persisted events replayed from history.
 pub const KIND_HISTORY: u8 = 2;
+/// Relay → client: an ephemeral event with the relay's receive time (opt-in, see the module docs).
+pub const KIND_LIVE_AT: u8 = 3;
 
 const EVENT_HEADER: usize = 1 + 2 + 8 + 8;
 const HISTORY_ENTRY_HEADER: usize = 2 + 8 + 8 + 4;
@@ -151,6 +158,17 @@ pub fn encode_live(from: PeerId, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Encode an ephemeral event with the time the relay received it (Unix ms).
+#[must_use]
+pub fn encode_live_at(from: PeerId, at: f64, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(11 + payload.len());
+    out.push(KIND_LIVE_AT);
+    out.extend_from_slice(&from.0.to_le_bytes());
+    out.extend_from_slice(&at.to_le_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
 /// Encode a persisted event for live delivery.
 #[must_use]
 pub fn encode_event(event: &StoredEvent) -> Vec<u8> {
@@ -241,6 +259,13 @@ mod tests {
     #[test]
     fn encodes_live_and_event_headers() {
         assert_eq!(encode_live(PeerId(0x0102), &[9]), vec![KIND_LIVE, 2, 1, 9]);
+        let stamped = encode_live_at(PeerId(0x0102), 2.5, &[9]);
+        assert_eq!(&stamped[..3], &[KIND_LIVE_AT, 2, 1]);
+        assert_eq!(
+            f64::from_le_bytes(stamped[3..11].try_into().unwrap()).to_bits(),
+            2.5f64.to_bits()
+        );
+        assert_eq!(&stamped[11..], &[9]);
         let bytes = encode_event(&event(5, &[1, 2]));
         assert_eq!(bytes[0], KIND_EVENT);
         assert_eq!(u64::from_le_bytes(bytes[3..11].try_into().unwrap()), 5);

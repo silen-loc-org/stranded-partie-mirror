@@ -61,7 +61,7 @@ There are no accounts. `POST /api/login {"code": …}` checks the entry code and
 Clients use one WebSocket, `/ws?token=…`, with two kinds of frames.
 
 **Text frames** carry JSON control messages tagged by `t`:
-- `hello`: introduce yourself (name, uid).
+- `hello`: introduce yourself (name, uid). `stamps: true` asks for live events with the relay's timestamp (`live+at` below).
 - `join` / `leave`: enter or leave a room (`since` limits catch-up).
 - `ping` → `pong`: clock sync.
 - `set`: write shared room state.
@@ -87,7 +87,10 @@ The server prepends the sender and relays the payload unchanged:
 live      [0] [from u16] [payload]
 persisted [1] [from u16] [seq u64] [at f64] [payload]
 history   [2] [count u32] { [from u16] [seq u64] [at f64] [len u32] [payload] }*
+live+at   [3] [from u16] [at f64] [payload]      (instead of live, for clients that sent stamps)
 ```
+
+`at` is the relay's receive time in Unix milliseconds. The web client asks for stamped live events so it can measure how long events take to reach it (see [Measuring performance](#measuring-performance)). Clients that don't ask keep getting kind 0.
 
 Persisted events get a per-room sequence number and are written to SQLite by a dedicated writer thread, one transaction per batch, so the relay never waits on disk. When a client joins, it gets the room snapshot and then the history up to the exact sequence number at which live delivery began. No event is missed or duplicated. Reconnecting clients rejoin with `since` and only fetch what they missed.
 
@@ -104,13 +107,14 @@ export const myGame: GameModule = {
   genre: "Puzzle", keywords: "extra words for search",
   screenshot,                                // import screenshot from "./screenshot.webp"
 
-  mount({ net, root, name, uid, room, exit }) {
+  mount({ net, root, name, uid, room, perf, exit }) {
     // Subscribe before returning; the shell joins the room right after.
     const off = net.on("event", (e) => { /* e.from, e.data, e.replay */ });
     net.send(bytes);                         // to the others
     net.send(bytes, { persist: true });      // also into the room history (see below)
     net.send(bytes, { to: peerId });         // direct
     net.now();                               // server-synced clock
+    // In the frame loop: perf.begin(); update(); perf.mark("update"); draw(); perf.mark("render");
     return () => off();
   },
 };
@@ -118,9 +122,43 @@ export const myGame: GameModule = {
 
 Every game ships a `screenshot.webp` next to its `index.ts` (16:9, 960×540 is plenty). Importing it gives the bundled URL under `/assets/`. Take it from a real session with a few players in the room, so the dashboard shows the game as it is played.
 
+Time your frame loop with `perf` (see [Measuring performance](#measuring-performance)): call `perf.begin()` first in the `requestAnimationFrame` callback and `perf.mark("<phase>")` after each phase. The marks are a few `performance.now()` calls, so leave them in.
+
 Persist only events that still matter to someone who joins later: outcomes such as kills, scores, level-ups and chat. Do not persist positions, inputs, casts or hits. They are stale within milliseconds, and the next live update replaces them. Persisting them would fill the history and make every join replay noise.
 
 Each game picks its own engine. Arcana uses a hand-written Canvas 2D renderer and synthesises its sounds with WebAudio. Arcana 3D reuses all of Arcana's logic, networking, sound and HUD and only swaps the renderer (see below). Idea Board uses CSS 3D transforms on plain DOM elements. Pale Horde has its own WebGL2 renderer and borrows only Arcana 3D's matrix and shader helpers.
+
+## Measuring performance
+
+Two tools measure each game on the client: a live overlay for playing, and a benchmark for numbers you can compare between commits.
+
+**The overlay.** In any game, press `` ` `` (backquote) or add `?perf` to the URL. The choice is remembered in the browser. It shows:
+
+- **fps** and frame-time p50/p95/p99 over the last ~10 s, with a graph of the last 240 frames (lines at 60 and 30 fps).
+- **long:** frames the browser flagged as long (≥ 50 ms, from the Long Animation Frames API), the worst one and the total blocking time.
+- **game:** the game's own JS time per frame and as a share of the main thread, split by the phases the game marks with `ctx.perf`. Handling incoming messages, including the game's event handlers, is counted as `net`.
+- **heap:** the JS heap (Chromium only) and its peak, and the DOM node count.
+- **ping:** median, p95 and jitter of the last 64 pings (one every 2 s), and pings lost (no answer within 5 s). The ping in the game HUDs is the best of the last 12, which hides spikes.
+- **net:** messages and KB per second in each direction. **event:** how long live events take from the relay to this browser.
+
+Pongs and events are handled on the main thread, so long frames show up as ping and event delay too. That delay is part of what players feel, but read it next to the frame times. Leaving a game with the overlay open logs a session summary to the console.
+
+**The benchmark.** With a server running, `bun run bench` (in `client/`) opens every game in Chromium, warms up, measures and prints three tables: frames and main thread, CPU and memory, and network.
+
+```sh
+cd client
+bun run bench -- --code letmein                                  # all games, 30 s each
+bun run bench -- --code letmein --games pale-horde --players 2   # host and guest
+bun run bench -- --code letmein --uncapped --json before.json    # fps headroom, raw results
+```
+
+- It drives Chromium over the DevTools protocol and needs no extra packages. It finds `chromium`, `google-chrome`, `brave` or Edge, or takes `--chrome`.
+- It reads `window.partiePerf` in the page and adds what only the browser knows: main-thread task time, CPU time of the renderer and GPU processes, and their resident memory above an idle browser.
+- `--players N` opens N windows in the same room and reports each one. Player 1 joins first, so in Pale Horde it is the host that runs the horde. The players stand still, so the numbers are the cost of the scene, not of a busy fight.
+- `--uncapped` turns off vsync and the frame cap, so fps shows how much headroom a game has on this machine.
+- `--headless` usually means software WebGL (SwiftShader). The report prints the GPU it got and warns when it is software, because 3D numbers then say little about real players.
+- `--shots <dir>` saves a screenshot of each game at the end of its run.
+- Each game gets a fresh room, deleted afterwards unless you pass `--keep`.
 
 ## Arcana
 

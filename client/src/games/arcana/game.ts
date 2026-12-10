@@ -591,6 +591,8 @@ export class Game {
   private frame = (ts: number): void => {
     if (this.stopped) return;
     this.raf = requestAnimationFrame(this.frame);
+    const perf = this.ctx.perf;
+    perf.begin();
     const dt = Math.min(0.05, this.lastFrame ? (ts - this.lastFrame) / 1000 : 0.016);
     this.lastFrame = ts;
     const now = this.net.now();
@@ -604,8 +606,11 @@ export class Game {
     }
     this.shake *= Math.pow(0.002, dt);
     this.hurtFlash = Math.max(0, this.hurtFlash - dt * 2.5);
+    perf.mark("update");
     this.view.draw(now, dt);
+    perf.mark("render");
     this.hud.update(now);
+    perf.mark("hud");
   };
 
   private updateMe(dt: number, now: number): void {

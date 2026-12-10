@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 pub use frame::{
-    ClientFrame, FLAG_PERSIST, FrameError, KIND_EVENT, KIND_HISTORY, KIND_LIVE, ROUTE_ALL,
-    ROUTE_DIRECT, ROUTE_MASK, ROUTE_OTHERS, Route, StoredEvent, encode_event, encode_history,
-    encode_live, parse_client_frame,
+    ClientFrame, FLAG_PERSIST, FrameError, KIND_EVENT, KIND_HISTORY, KIND_LIVE, KIND_LIVE_AT,
+    ROUTE_ALL, ROUTE_DIRECT, ROUTE_MASK, ROUTE_OTHERS, Route, StoredEvent, encode_event,
+    encode_history, encode_live, encode_live_at, parse_client_frame,
 };
 pub use names::{GameId, NameError, PlayerName, RoomName, StateKey};
 
@@ -88,6 +88,10 @@ pub enum ClientMsg {
         name: String,
         /// Stable client id (random, stored in the browser).
         uid: String,
+        /// Receive live events as `KIND_LIVE_AT` frames, stamped with the
+        /// relay's receive time (for latency measurement). Takes effect on the next join.
+        #[serde(default)]
+        stamps: bool,
     },
     /// Join (or create) a room. Leaves the current room first.
     Join {
@@ -290,6 +294,16 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn hello_stamps_default_off() {
+        let msg: ClientMsg =
+            serde_json::from_str(r#"{"t":"hello","name":"Ada","uid":"a"}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::Hello { stamps: false, .. }));
+        let msg: ClientMsg =
+            serde_json::from_str(r#"{"t":"hello","name":"Ada","uid":"a","stamps":true}"#).unwrap();
+        assert!(matches!(msg, ClientMsg::Hello { stamps: true, .. }));
     }
 
     #[test]

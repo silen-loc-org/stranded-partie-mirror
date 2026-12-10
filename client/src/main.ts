@@ -5,6 +5,7 @@ import "./style.css";
 import { GAMES, findGame } from "./games";
 import type { GameModule } from "./games/types";
 import { Partie, type RoomSummary } from "./net";
+import { startPerf } from "./perf";
 
 const app = document.getElementById("app")!;
 
@@ -616,12 +617,14 @@ function play(game: GameModule, room: string): void {
   const n = ensureNet();
   const root = h("div", { class: "game-root" });
   swap("game", root);
+  const perf = startPerf(game.id, n, root);
   const dispose = game.mount({
     net: n,
     root,
     name: name!,
     uid: uid!,
     room,
+    perf: perf.probe,
     exit: () => {
       location.hash = "#/";
     },
@@ -636,6 +639,7 @@ function play(game: GameModule, room: string): void {
     left = true;
     offDeleted();
     dispose();
+    perf.stop();
     n.leave();
   };
   void whenOnline(n).then(() => {

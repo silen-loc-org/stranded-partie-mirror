@@ -10,7 +10,7 @@ use axum::extract::ws::{Message, Utf8Bytes};
 use bytes::Bytes;
 use partie_protocol::{
     ClientFrame, GameId, PeerId, PeerInfo, RoomName, RoomSummary, Route, ServerMsg, StateKey,
-    StoredEvent, encode_event, encode_live, now_ms,
+    StoredEvent, encode_event, encode_live, encode_live_at, now_ms,
 };
 use partie_storage::{DeleteOutcome, PendingHistory, RoomId, Storage, StorageError};
 use serde_json::value::RawValue;
@@ -29,6 +29,8 @@ pub(crate) struct Member {
     pub(crate) tx: Tx,
     /// Notified when the connection cannot keep up and must be dropped.
     pub(crate) kick: Arc<Notify>,
+    /// Gets live events as `KIND_LIVE_AT` (with the relay's receive time).
+    pub(crate) stamps: bool,
 }
 
 impl Member {
@@ -374,14 +376,14 @@ impl Hub {
             );
             return;
         }
-        let msg = Message::Binary(Bytes::from(encode_live(from, frame.payload)));
+        let live = Live::new(from, frame.payload);
         let inner = lock(&room.inner);
         match frame.route {
-            Route::Others => broadcast(&inner.members, &msg, Some(from)),
-            Route::All => broadcast(&inner.members, &msg, None),
+            Route::Others => live.broadcast(&inner.members, Some(from)),
+            Route::All => live.broadcast(&inner.members, None),
             Route::Direct(to) => {
                 if let Some(m) = inner.members.iter().find(|m| m.info.id == to) {
-                    m.deliver(msg);
+                    m.deliver(live.for_member(m));
                 }
             }
         }
@@ -473,6 +475,36 @@ impl Hub {
         });
         rooms.truncate(100);
         Ok(rooms)
+    }
+}
+
+/// An ephemeral event in both encodings: plain, and stamped for members that asked.
+struct Live {
+    plain: Message,
+    stamped: Message,
+}
+
+impl Live {
+    fn new(from: PeerId, payload: &[u8]) -> Self {
+        Self {
+            plain: Message::Binary(Bytes::from(encode_live(from, payload))),
+            stamped: Message::Binary(Bytes::from(encode_live_at(from, now_ms(), payload))),
+        }
+    }
+
+    fn for_member(&self, m: &Member) -> Message {
+        if m.stamps {
+            self.stamped.clone()
+        } else {
+            self.plain.clone()
+        }
+    }
+
+    fn broadcast(&self, members: &[Member], skip: Option<PeerId>) {
+        members
+            .iter()
+            .filter(|m| Some(m.info.id) != skip)
+            .for_each(|m| m.deliver(self.for_member(m)));
     }
 }
 

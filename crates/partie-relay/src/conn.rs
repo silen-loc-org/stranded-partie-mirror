@@ -32,6 +32,8 @@ struct Session {
     auth: Arc<Auth>,
     /// Admin mode: may delete any room.
     admin: bool,
+    /// Wants live events stamped with the relay's receive time (`KIND_LIVE_AT`).
+    stamps: bool,
 }
 
 pub(crate) async fn run(
@@ -54,6 +56,7 @@ pub(crate) async fn run(
         room: None,
         auth,
         admin: false,
+        stamps: false,
     };
     debug!(peer = id.0, "connected");
     let welcome = text(&ServerMsg::Welcome {
@@ -145,7 +148,8 @@ impl Session {
         };
         let reply = match msg {
             ClientMsg::Ping { c } => Some(text(&ServerMsg::Pong { c, s: now_ms() })),
-            ClientMsg::Hello { name, uid } => {
+            ClientMsg::Hello { name, uid, stamps } => {
+                self.stamps = stamps;
                 self.hello(&name, &uid).err().map(|(c, m)| error(c, m))
             }
             ClientMsg::Join {
@@ -260,6 +264,7 @@ impl Session {
             info: me,
             tx: self.tx.clone(),
             kick: Arc::clone(&self.kick),
+            stamps: self.stamps,
         };
         let joined = match hub.join(member, &game, &room, since, max).await {
             Ok(joined) => joined,

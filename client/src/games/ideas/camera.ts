@@ -8,6 +8,8 @@
 // two fingers pinch and pan. Input that starts on `ignore` targets (the notes)
 // is left alone, so text there can be selected and copied normally.
 
+import type { PerfProbe } from "../../perf";
+
 export interface View {
   x: number;
   y: number;
@@ -45,6 +47,7 @@ export class Camera {
     private ignore: string,
     /** Extra yaw/pitch from the idle sway, given the time in seconds. */
     private sway: (t: number) => { yaw: number; pitch: number },
+    perf: PerfProbe,
   ) {
     const on = <K extends keyof HTMLElementEventMap>(el: HTMLElement | Window, ev: K, fn: (e: HTMLElementEventMap[K]) => void, opts?: AddEventListenerOptions) => {
       el.addEventListener(ev, fn as EventListener, opts);
@@ -59,7 +62,9 @@ export class Camera {
       if (!(e.target as Element).closest(this.ignore)) e.preventDefault();
     });
     const tick = () => {
+      perf.begin();
       this.frame();
+      perf.mark("camera");
       this.raf = requestAnimationFrame(tick);
     };
     this.raf = requestAnimationFrame(tick);

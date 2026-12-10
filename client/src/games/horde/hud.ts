@@ -40,6 +40,13 @@ export class Hud {
   private comboEl: HTMLElement;
   private win: HTMLElement;
   private buffKey = "";
+  // Last text written to each element that changes often; the DOM is touched only on a change.
+  private goalKey = "";
+  private hpKey = "";
+  private ammoKey = "";
+  private promptKey = "";
+  private comboKey = "";
+  private comboBar: HTMLElement | null = null;
   private prompt: HTMLElement;
 
   constructor(
@@ -299,31 +306,57 @@ export class Hud {
     const total = game.shownTotal;
     const frac = Math.min(1, Math.log10(1 + total) / Math.log10(GOAL));
     this.goalFill.style.width = `${(frac * 100).toFixed(2)}%`;
-    this.goalText.textContent = `${fmt(total)} / 1B`;
+    const goal = `${fmt(total)} / 1B`;
+    if (goal !== this.goalKey) {
+      this.goalKey = goal;
+      this.goalText.textContent = goal;
+    }
     this.el.classList.toggle("won", w.won);
 
     // The streak, next to the crosshair.
     const streak = game.combo.n >= 3 && now - game.combo.t < COMBO_MS;
     this.comboEl.classList.toggle("on", streak);
     if (streak) {
+      // Only the bar's width changes frame to frame; rebuild the markup when the streak or its bonus does.
+      const bonus = Math.round((comboMul(game.combo.n) - 1) * 100);
+      const key = `${game.combo.n}:${bonus}`;
+      if (key !== this.comboKey) {
+        this.comboKey = key;
+        this.comboEl.innerHTML = `<b>${game.combo.n}</b><small>streak · +${bonus}% cash</small><i></i>`;
+        this.comboBar = this.comboEl.querySelector("i");
+      }
       const left = 1 - (now - game.combo.t) / COMBO_MS;
-      this.comboEl.innerHTML = `<b>${game.combo.n}</b><small>streak · +${Math.round((comboMul(game.combo.n) - 1) * 100)}% cash</small><i style="width:${(left * 100).toFixed(0)}%"></i>`;
+      if (this.comboBar) this.comboBar.style.width = `${(left * 100).toFixed(0)}%`;
     }
 
     const max = game.maxHp;
     this.hpBar.style.width = `${Math.max(0, (me.hp / max) * 100)}%`;
     this.hpBar.classList.toggle("low", me.hp < max * 0.35);
-    this.hpText.textContent = me.alive ? `${Math.ceil(me.hp)} / ${max}` : "down";
+    const hpLabel = me.alive ? `${Math.ceil(me.hp)} / ${max}` : "down";
+    if (hpLabel !== this.hpKey) {
+      this.hpKey = hpLabel;
+      this.hpText.textContent = hpLabel;
+    }
     const g = game.gun;
     const wpn = game.weapon;
     const reloading = g.reloadEnd > now;
     const frenzy = game.buff(1) > 0;
-    this.ammo.innerHTML = reloading
+    const ammoHtml = reloading
       ? `<span class="hz-reloading">reloading…</span>`
       : frenzy ? `<b class="hz-frenzy">∞</b><small> frenzy</small>` : `<b>${g.ammo[g.id]}</b><small> / ${wpn.mag}</small>`;
+    if (ammoHtml !== this.ammoKey) {
+      this.ammoKey = ammoHtml;
+      this.ammo.innerHTML = ammoHtml;
+    }
     const wind = game.nearClock && game.canWind;
     this.prompt.classList.toggle("on", wind);
-    if (wind) this.prompt.innerHTML = `<kbd>E</kbd> Wind the clock · start wave ${w.wave + 1}`;
+    if (wind) {
+      const promptHtml = `<kbd>E</kbd> Wind the clock · start wave ${w.wave + 1}`;
+      if (promptHtml !== this.promptKey) {
+        this.promptKey = promptHtml;
+        this.prompt.innerHTML = promptHtml;
+      }
+    }
     this.pause.classList.toggle("open", !game.locked && !game.shopOpen && !game.typing && !this.win.classList.contains("open"));
 
     const slotKey = `${[...g.owned].join(",")}:${g.id}`;

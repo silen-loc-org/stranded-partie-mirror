@@ -559,6 +559,9 @@ export class View {
   /** Additive glows rebuilt every frame (eyes, lanterns, muzzles). */
   private glows: { x: number; y: number; z: number; s: number; c: Vec3; a: number }[] = [];
   private frameDecals: Decal[] = [];
+  // Light uniforms, filled each frame (the shader reads only the first uNL).
+  private lightPos = new Float32Array(MAX_LIGHTS * 4);
+  private lightCol = new Float32Array(MAX_LIGHTS * 3);
 
   private vp: Mat4 = identity();
   private camM: Mat4 = identity();
@@ -1160,8 +1163,9 @@ export class View {
       const k = (l.until - now) / l.dur;
       lights.push({ x: l.x, y: l.y, z: l.z, r: l.r, c: shade(l.c, k) });
     }
-    const L = new Float32Array(MAX_LIGHTS * 4);
-    const LC = new Float32Array(MAX_LIGHTS * 3);
+    // The shader stops at uNL, so entries past the last light can keep old values.
+    const L = this.lightPos;
+    const LC = this.lightCol;
     lights.forEach((l, i) => {
       L.set([l.x, l.y, l.z, l.r], i * 4);
       LC.set(l.c, i * 3);
@@ -1223,13 +1227,17 @@ export class View {
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthMask(false);
-    const decals = [...this.decals, ...this.frameDecals];
-    const nd = Math.min(decals.length, MAX_DECALS + 200);
+    // Persistent decals first, then this frame's shadows, up to the buffer's room.
+    const cap = MAX_DECALS + 200;
+    const nd = Math.min(this.decals.length + this.frameDecals.length, cap);
     if (nd) {
-      for (let i = 0; i < nd; i++) {
-        const d = decals[i];
-        const fade = d.born ? Math.max(0, 1 - (now - d.born) / 90000) : 1;
-        this.decalData.set([d.x, d.z, d.size, d.rot, d.c[0], d.c[1], d.c[2], d.a * fade, d.kind], i * 9);
+      let i = 0;
+      for (const list of [this.decals, this.frameDecals]) {
+        for (let k = 0; k < list.length && i < nd; k++, i++) {
+          const d = list[k];
+          const fade = d.born ? Math.max(0, 1 - (now - d.born) / 90000) : 1;
+          this.decalData.set([d.x, d.z, d.size, d.rot, d.c[0], d.c[1], d.c[2], d.a * fade, d.kind], i * 9);
+        }
       }
       common(this.decalP);
       gl.bindVertexArray(this.decalVao);

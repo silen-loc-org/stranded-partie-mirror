@@ -216,6 +216,54 @@ function navStep(field: Int16Array, x: number, z: number): number | null {
 }
 
 const SNAP_MS = 80;
+
+// Zombies are pushed apart so they never overlap. They are bucketed into a grid
+// this wide (two of the widest radii), so each one is only compared with the
+// zombies in its own and the eight neighbouring cells.
+const SEP_CELL = 2 * Math.max(...ZOMBIES.map((d) => d.r));
+
+/** Pushes overlapping zombies apart. Positions move as pairs are resolved; a zombie
+ *  that has crossed into another cell this pass may be checked one step late. */
+function separate(zs: Zombie[]): void {
+  const key = (cx: number, cy: number) => (cx + 32768) * 65536 + (cy + 32768);
+  const cells = new Map<number, number[]>();
+  for (let i = 0; i < zs.length; i++) {
+    const k = key(Math.floor(zs[i].x / SEP_CELL), Math.floor(zs[i].z / SEP_CELL));
+    const list = cells.get(k);
+    if (list) list.push(i);
+    else cells.set(k, [i]);
+  }
+  for (let i = 0; i < zs.length; i++) {
+    const a = zs[i];
+    const ra = ZOMBIES[a.kind].r;
+    const cx = Math.floor(a.x / SEP_CELL);
+    const cy = Math.floor(a.z / SEP_CELL);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) {
+      for (let gy = cy - 1; gy <= cy + 1; gy++) {
+        const list = cells.get(key(gx, gy));
+        if (!list) continue;
+        for (const j of list) {
+          if (j <= i) continue;
+          const b = zs[j];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const min = ra + ZOMBIES[b.kind].r;
+          if (Math.abs(dx) > min || Math.abs(dz) > min) continue;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= min * min) continue;
+          const d = Math.sqrt(d2) || 0.01;
+          const push = (min - d) / 2;
+          const nx = dx / d;
+          const nz = dz / d;
+          a.x -= nx * push;
+          a.z -= nz * push;
+          b.x += nx * push;
+          b.z += nz * push;
+        }
+      }
+    }
+  }
+}
 const SAVE_MS = 4000;
 /** Weapon ids for kills that did not come from a gun. */
 export const W_MORTAR = 255;
@@ -701,28 +749,7 @@ export class Director {
         z.yaw += da * Math.min(1, dt * 6);
       }
     }
-    // Keep them from overlapping each other.
-    for (let i = 0; i < zs.length; i++) {
-      const a = zs[i];
-      const ra = ZOMBIES[a.kind].r;
-      for (let j = i + 1; j < zs.length; j++) {
-        const b = zs[j];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const min = ra + ZOMBIES[b.kind].r;
-        if (Math.abs(dx) > min || Math.abs(dz) > min) continue;
-        const d2 = dx * dx + dz * dz;
-        if (d2 >= min * min) continue;
-        const d = Math.sqrt(d2) || 0.01;
-        const push = (min - d) / 2;
-        const nx = dx / d;
-        const nz = dz / d;
-        a.x -= nx * push;
-        a.z -= nz * push;
-        b.x += nx * push;
-        b.z += nz * push;
-      }
-    }
+    separate(zs);
     for (const z of zs) if (Math.hypot(z.x, z.z) < 60) resolve(z, ZOMBIES[z.kind].r);
   }
 

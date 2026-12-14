@@ -205,16 +205,13 @@ The room wins when it has put down **one billion zombies**, counted across every
 - **Controls:** click to capture the mouse. Mouse to look, left button fires. WASD moves, Shift sprints, Space jumps. R (or right button) reloads, 1–9 or the wheel picks a weapon, Q swaps back. E uses the station you stand at (E or Esc closes its panel). Enter chats, M mutes, H shows the controls. Esc frees the mouse and opens the pause menu, with Resume and Exit to lobby.
 - **The shared pool:** every kill pays into one pool for the whole camp: more for runners and brutes, a little extra for headshots, and a bonus for each wave held. Anyone can spend it at the camp's stations, which stand on the diagonals around the camp fire, with the lanes from the four gaps left open. Coins jump off a station's counter whenever someone buys there.
   - **Armory**, the striped stall: nine weapons, each for the buyer only and kept in the room for good: pistol, SMG, shotgun, rifle, flamethrower, marksman rifle, grenade launcher, minigun and railgun. Its panel also switches between the ones you own (1–9 and the wheel work anywhere).
-  - **Upgrade bench**: team upgrades for everyone, kept in the room for good.
-    - **Endless:** Hollow points (×1.25 damage per level), Bounty (×1.25 money) and Legion (×1.3 kill worth toward the billion).
-    - **Capped:**
-      - Split shot: up to four extra rounds fanned out per trigger pull.
-      - Chain lightning: hits arc on to up to six nearby zombies.
-      - Blast rounds: kills burst and damage their neighbours, so packs can go up in chain reactions.
-      - Sentries: up to six turrets around the camp that shoot on their own.
-      - Lucky strikes: up to 48% chance of a 4× crit.
-      - Quick hands: fire, reload and swap faster.
-      - Thick skin: more health and faster healing.
+  - **Upgrade bench**: the team's upgrade tree, kept in the room for good. Its panel draws four branches side by side, each in its own colour, with lines from each node to the ones it opens. A node can be bought once every node above it has at least one level. Pointing at a node shows what its next level does.
+    - **Weapons** (orange): Hollow points (endless, ×1.25 damage per level) opens Quick hands (fire, reload and swap faster) and Lucky strikes (up to 48% chance of a 4× crit). Below them, Split shot (up to four extra rounds per trigger pull) and Chain lightning (hits arc on to up to six nearby zombies). Blast rounds, at the bottom, needs both: kills burst and damage their neighbours, so packs can go up in chain reactions.
+    - **Economy** (gold): Bounty (endless, ×1.25 money) opens Legion (endless, ×1.3 kill worth toward the billion) and Scavenger (up to four levels: +35% power-up drops per level, more on the field at once, and they wait longer).
+    - **Survival** (green): Thick skin (more health and faster healing), then Mending (healing starts sooner after a hit and runs faster), then Rally (during a wave, the downed get back up on their own after 34 s, down to 10 s at the top level. When everyone is down, the stand holds on until the last to fall could have got up).
+    - **Machines** (blue): Sentries (up to six turrets around the camp) opens Heavy sentries (endless, ×1.5 sentry damage) and Rapid servos (sentries fire faster).
+
+    The tree lives in `UPGRADES` in `data.ts`: each node has a slot in the room's upgrade levels, a branch, its parents, a place in its branch, a max level and a price curve. Rooms saved before the tree had a flat list of ten upgrades. Each of those kept its slot as a node, so their levels carry over, and the save now carries a version (`v: 2`). The host checks the tree too, so nobody can buy a locked node.
   - **Supply tent**, with a medic chest and a field radio: Second wind revives everyone who is down, and Mortar strike shells the horde. Both scale with the wave.
   - **Wave clock**, a tower with a clock on both faces: wind it to call the next wave.
 

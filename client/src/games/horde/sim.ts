@@ -8,8 +8,8 @@
 
 import {
   ATTACK_CD, ATTACK_WINDUP, BOUND_R, CAMP_R, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
-  PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES, UPGRADES,
-  UPGRADE_SLOTS, Up, WEAPONS, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
+  PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES,
+  UPGRADE_SLOTS, Up, WEAPONS, heavyMul, rallyS, scavengerMul, servoMul, unlocked, upgradeOf, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
   comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, obstaclesAt, pickKind, resolve, rollPower, sentryPos, waveBonus,
   waveSize, worthAt,
 } from "./data";
@@ -56,7 +56,10 @@ export interface Saved {
   best: number;
   won: boolean;
   pool?: number;
+  /** Upgrade levels by slot. */
   upgrades?: number[];
+  /** Save format: missing = the flat upgrade list of ten slots, 2 = the upgrade tree. */
+  v?: number;
   /** Weapons each player has bought, by uid. */
   arms?: Record<string, number[]>;
 }
@@ -290,6 +293,16 @@ function separate(zs: Zombie[]): void {
   }
 }
 const SAVE_MS = 4000;
+
+/**
+ * Upgrade levels from a saved room, in the tree's slots. Before the tree (no
+ * `v`), upgrades were a flat list in slots 0-9, and each kept its slot as a
+ * node, so the levels carry over one to one; the new nodes start at zero.
+ */
+export function migrateUpgrades(saved: unknown[], v?: number): number[] {
+  const n = !v ? Math.min(10, saved.length) : saved.length;
+  return Array.from({ length: UPGRADE_SLOTS }, (_, i) => (i < n ? Math.max(0, Math.min(255, Math.floor(Number(saved[i]) || 0))) : 0));
+}
 /** Weapon ids for kills that did not come from a gun. */
 export const W_MORTAR = 255;
 export const W_BLAST = 254;
@@ -323,6 +336,8 @@ export class Director {
   private nextPickup = 1;
   private lastSnap = 0;
   private lastSave = 0;
+  /** When everyone went down this wave, or 0. */
+  private allDownAt = 0;
   private dirty = false;
   private mortars: { x: number; z: number; t: number; owner: number }[] = [];
   private blasts: Blast[] = [];
@@ -342,7 +357,7 @@ export class Director {
       this.best = s.best || 0;
       this.won = !!s.won;
       if (typeof s.pool === "number" && s.pool >= 0) this.pool = s.pool;
-      if (Array.isArray(s.upgrades)) this.upgrades = Array.from({ length: UPGRADE_SLOTS }, (_, i) => Number(s.upgrades![i]) || 0);
+      if (Array.isArray(s.upgrades)) this.upgrades = migrateUpgrades(s.upgrades, s.v);
       if (s.arms && typeof s.arms === "object") this.arms = { ...s.arms };
     }
   }
@@ -417,9 +432,10 @@ export class Director {
     this.io.broadcast(encodeKill({ zid: z.id, killer, reward, worth, head, weapon, combo, x: z.x, z: z.z }));
 
     // Power-ups: brutes are generous, the rest now and then.
-    const chance = z.kind === ZKind.Brute ? 0.3 : 1 / 45;
-    if (!this.nuking && this.pickups.length < 4 && Math.random() < chance && Math.hypot(z.x, z.z) < BOUND_R - 2) {
-      this.pickups.push({ id: this.nextPickup, kind: rollPower(Math.random()), x: z.x, z: z.z, until: now + PICKUP_LIFE });
+    const scav = this.upgrades[Up.Scavenger];
+    const chance = (z.kind === ZKind.Brute ? 0.3 : 1 / 45) * scavengerMul(scav);
+    if (!this.nuking && this.pickups.length < 4 + scav && Math.random() < chance && Math.hypot(z.x, z.z) < BOUND_R - 2) {
+      this.pickups.push({ id: this.nextPickup, kind: rollPower(Math.random()), x: z.x, z: z.z, until: now + PICKUP_LIFE * (1 + 0.25 * scav) });
       this.nextPickup = (this.nextPickup + 1) & 0xffff || 1;
     }
     // Blast rounds: the body bursts and hurts its neighbours.
@@ -484,11 +500,11 @@ export class Director {
     const now = this.io.now();
     let cost = 0;
     let level = 0;
-    const up = UPGRADES.find((u) => u.id === b.item);
+    const up = upgradeOf(b.item);
     if (b.item < WEAPONS.length) {
       cost = WEAPONS[b.item].price;
     } else if (up) {
-      if (this.upgrades[up.slot] >= up.max) return;
+      if (this.upgrades[up.slot] >= up.max || !unlocked(up, this.upgrades)) return;
       cost = up.price(this.upgrades[up.slot]);
       level = this.upgrades[up.slot] + 1;
     } else {
@@ -536,9 +552,16 @@ export class Director {
         break;
       case Phase.Wave:
         if (targets.length && !alive.length) {
-          this.wipe(now, targets);
+          // With Rally the stand holds on until the last to fall could have got back up.
+          this.allDownAt ||= now;
+          const rally = rallyS(this.upgrades[Up.Rally]);
+          if (!rally || now - this.allDownAt > (rally + 1.5) * 1000) {
+            this.allDownAt = 0;
+            this.wipe(now, targets);
+          }
           break;
         }
+        this.allDownAt = 0;
         this.spawn(now, players, alive);
         if (this.toSpawn <= 0 && !this.zombies.length) {
           this.pool += waveBonus(this.wave) * bountyMul(this.upgrades[Up.Bounty]) * ashMul(this.ash);
@@ -600,8 +623,8 @@ export class Director {
   private sentries(now: number): void {
     const n = Math.min(6, this.upgrades[Up.Sentry]);
     if (!n || !this.zombies.length) return;
-    const interval = SENTRY_MS * handsMul(this.upgrades[Up.Hands]) * (now < this.buffs[1] ? 0.5 : 1);
-    const damage = 35 * damageMul(this.upgrades[Up.Damage]) * ashMul(this.ash);
+    const interval = SENTRY_MS * handsMul(this.upgrades[Up.Hands]) * servoMul(this.upgrades[Up.Servos]) * (now < this.buffs[1] ? 0.5 : 1);
+    const damage = 35 * damageMul(this.upgrades[Up.Damage]) * heavyMul(this.upgrades[Up.HeavySentry]) * ashMul(this.ash);
     for (let i = 0; i < n; i++) {
       if (now < this.sentryAt[i]) continue;
       const [sx, sz] = sentryPos(i);
@@ -823,7 +846,7 @@ export class Director {
     this.dirty = false;
     this.io.save({
       total: this.total, ash: this.ash, best: this.best, won: this.won,
-      pool: Math.floor(this.pool), upgrades: [...this.upgrades], arms: this.arms,
+      pool: Math.floor(this.pool), upgrades: [...this.upgrades], arms: this.arms, v: 2,
     });
   }
 

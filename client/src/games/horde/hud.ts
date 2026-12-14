@@ -3,9 +3,15 @@
 // upgrade bench, supply tent), the E prompt, feed, chat, banners, the victory
 // screen and the controls.
 
-import { COMBO_MS, GOAL, Item, POWERS, STATIONS, SUPPLIES, Station, UPGRADES, Up, WEAPONS, ashMul, comboMul, damageMul, fmt, handsMul, money } from "./data";
+import {
+  BRANCHES, COMBO_MS, GOAL, Item, POWERS, STATIONS, SUPPLIES, Station, UPGRADES, Up, type Upgrade, WEAPONS, ashMul, comboMul, damageMul, fmt,
+  handsMul, money, unlocked,
+} from "./data";
 import { esc, type Game } from "./game";
 import { PFlag, Phase } from "./wire";
+
+/** Height of a row of nodes in the upgrade tree, in pixels. */
+const TREE_ROW = 124;
 
 /** What each station's panel says under its name. */
 const PANEL_BLURB: Partial<Record<Station, string>> = {
@@ -33,6 +39,7 @@ export class Hud {
   private chatInput: HTMLInputElement;
   private shop: HTMLElement;
   private shopBody: HTMLElement;
+  private shopCard: HTMLElement;
   private shopPool: HTMLElement;
   private pause: HTMLElement;
   private help: HTMLElement;
@@ -168,6 +175,7 @@ export class Hud {
     this.chatInput = q<HTMLInputElement>(".hz-chat-input");
     this.shop = q(".hz-shop");
     this.shopBody = q(".hz-shop-body");
+    this.shopCard = q(".hz-shop-card");
     this.shopPool = q(".hz-shop-pool");
     this.pause = q(".hz-pause");
     this.help = q(".hz-help");
@@ -204,6 +212,14 @@ export class Hud {
       game.audio.unlock();
       if (b.dataset.buy) game.buy(Number(b.dataset.buy));
       else game.equip(Number(b.dataset.equip), game.net.now());
+    });
+    this.shopBody.addEventListener("mouseover", (e) => {
+      const n = (e.target as HTMLElement).closest<HTMLElement>("[data-slot]");
+      const slot = n ? Number(n.dataset.slot) : -1;
+      if (slot === this.treeHover) return;
+      this.treeHover = slot;
+      const info = this.shopBody.querySelector(".hz-tree-info");
+      if (info) info.innerHTML = this.treeInfo(slot);
     });
     this.shop.addEventListener("mousedown", (e) => {
       if (e.target === this.shop) game.openPanel(null);
@@ -345,7 +361,8 @@ export class Hud {
     const max = game.maxHp;
     this.hpBar.style.width = `${Math.max(0, (me.hp / max) * 100)}%`;
     this.hpBar.classList.toggle("low", me.hp < max * 0.35);
-    const hpLabel = me.alive ? `${Math.ceil(me.hp)} / ${max}` : "down";
+    const rally = game.rallyIn(now);
+    const hpLabel = me.alive ? `${Math.ceil(me.hp)} / ${max}` : rally ? `down · up in ${rally}s` : "down";
     if (hpLabel !== this.hpKey) {
       this.hpKey = hpLabel;
       this.hpText.textContent = hpLabel;
@@ -436,6 +453,8 @@ export class Hud {
     if (game.shopOpen) this.renderShop();
   }
 
+  private treeHover = -1;
+
   private renderShop(): void {
     const game = this.game;
     const w = game.world;
@@ -464,24 +483,7 @@ export class Hud {
         ${action}
       </div>`;
     }).join("");
-    const upgrades = UPGRADES.map((u) => {
-      const lv = w.upgrades[u.slot] ?? 0;
-      const maxed = lv >= u.max;
-      const price = maxed ? 0 : u.price(lv);
-      const level = u.max <= 6
-        ? `<span class="hz-pips">${Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? "on" : ""}"></i>`).join("")}</span>`
-        : `<span class="hz-lv">lv ${lv}${u.max < 255 ? `/${u.max}` : ""}</span>`;
-      const effect = maxed
-        ? `<b>${esc(u.effect(lv))}</b>`
-        : `${lv ? `<span>${esc(u.effect(lv))}</span> → ` : ""}<b>${esc(u.effect(lv + 1))}</b>`;
-      const afford = !maxed && price <= pool;
-      return `<div class="hz-item hz-up ${afford ? "afford" : ""} ${lv ? "has" : ""}">
-        <div class="hz-item-head"><span class="hz-glyph">${esc(u.glyph)}</span><b>${esc(u.name)}</b>${level}</div>
-        <p>${esc(u.blurb)}</p>
-        <div class="hz-effect">${effect}</div>
-        ${maxed ? `<span class="hz-tag">maxed</span>` : `<button class="hz-btn" data-buy="${u.id}" ${afford ? "" : "disabled"}>${money(price)}</button>`}
-      </div>`;
-    }).join("");
+    const upgrades = panel === Station.Bench ? this.tree() : "";
     const supplies = SUPPLIES.map((s) => {
       const price = s.price(Math.max(1, w.wave));
       const useless = s.id === Item.Mortar && w.phase !== Phase.Wave;
@@ -496,13 +498,14 @@ export class Hud {
       ? spent.map((s) => `<li><span>${esc(s.name)}</span><b class="hz-cash">${money(s.amount)}</b></li>`).join("")
       : `<li class="muted">Nobody has spent anything this stand.</li>`;
     const ledgerHtml = `<section class="hz-ledger"><h3>Spent this stand</h3><ul>${ledger}</ul></section>`;
+    this.shopCard.classList.toggle("wide", panel === Station.Bench);
     if (panel === Station.Armory) {
       this.shopBody.innerHTML = `
         <section><h3>Weapons <small>for you, kept for good in this room · 1–9 switches anywhere</small></h3><div class="hz-grid">${weapons}</div></section>
         <div class="hz-shop-foot">${ledgerHtml}</div>`;
     } else if (panel === Station.Bench) {
       this.shopBody.innerHTML = `
-        <section><h3>Team upgrades <small>for everyone, kept for good in this room</small></h3><div class="hz-grid">${upgrades}</div></section>
+        <section><h3>Team upgrades <small>for everyone, kept for good in this room · a node opens once the ones above it have a level</small></h3>${upgrades}</section>
         <div class="hz-shop-foot">${ledgerHtml}</div>`;
     } else {
       this.shopBody.innerHTML = `
@@ -511,5 +514,61 @@ export class Hud {
           ${ledgerHtml}
         </div>`;
     }
+  }
+
+  /** The upgrade tree: one column per branch, nodes linked to the ones they need. */
+  private tree(): string {
+    const w = this.game.world;
+    const cols = BRANCHES.map((br, b) => {
+      const nodes = UPGRADES.filter((u) => u.branch === b);
+      const rows = Math.max(...nodes.map((u) => u.at[1])) + 1;
+      const x = (u: Upgrade) => 25 + u.at[0] * 50;
+      const y = (u: Upgrade) => u.at[1] * TREE_ROW + TREE_ROW / 2;
+      const links = nodes.flatMap((u) => u.parents.map((p) => {
+        const from = UPGRADES.find((v) => v.slot === p)!;
+        const lit = w.upgrades[p] > 0;
+        return `<line x1="${x(from)}" y1="${y(from)}" x2="${x(u)}" y2="${y(u)}" class="${lit ? "lit" : ""}" />`;
+      })).join("");
+      const html = nodes.map((u) => {
+        const lv = w.upgrades[u.slot] ?? 0;
+        const open = unlocked(u, w.upgrades);
+        const maxed = lv >= u.max;
+        const price = maxed ? 0 : u.price(lv);
+        const afford = open && !maxed && price <= w.pool;
+        const level = u.max <= 6
+          ? `<span class="hz-pips">${Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? "on" : ""}"></i>`).join("")}</span>`
+          : `<span class="hz-lv">lv ${lv}${u.max < 255 ? `/${u.max}` : ""}</span>`;
+        const state = !open ? "locked" : maxed ? "maxed" : afford ? "afford" : "";
+        const action = !open
+          ? `<span class="hz-node-need">needs ${u.parents.map((p) => esc(UPGRADES.find((v) => v.slot === p)!.name)).join(" + ")}</span>`
+          : maxed ? `<span class="hz-tag">maxed</span>`
+          : `<button class="hz-btn" data-buy="${u.id}" ${afford ? "" : "disabled"}>${money(price)}</button>`;
+        return `<div class="hz-node ${state} ${lv ? "has" : ""}" data-slot="${u.slot}" style="left:${x(u)}%;top:${y(u)}px">
+          <div class="hz-node-head"><span class="hz-glyph">${esc(u.glyph)}</span><b>${esc(u.name)}</b></div>
+          ${level}
+          <div class="hz-effect">${esc(u.effect(lv))}</div>
+          ${action}
+        </div>`;
+      }).join("");
+      return `<div class="hz-branch" style="--c:${br.color}">
+        <h4>${esc(br.name)}<small>${esc(br.blurb)}</small></h4>
+        <div class="hz-branch-body" style="height:${rows * TREE_ROW}px">
+          <svg viewBox="0 0 100 ${rows * TREE_ROW}" preserveAspectRatio="none">${links}</svg>
+          ${html}
+        </div>
+      </div>`;
+    }).join("");
+    return `<div class="hz-tree">${cols}</div><div class="hz-tree-info">${this.treeInfo(this.treeHover)}</div>`;
+  }
+
+  /** What the node under the mouse does, now and at its next level. */
+  private treeInfo(slot: number): string {
+    const u = UPGRADES.find((v) => v.slot === slot);
+    if (!u) return `<span class="muted">Point at a node to read it. Every branch starts at the top.</span>`;
+    const w = this.game.world;
+    const lv = w.upgrades[u.slot] ?? 0;
+    const br = BRANCHES[u.branch];
+    const next = lv < u.max ? ` → <b>${esc(u.effect(lv + 1))}</b>` : " · maxed";
+    return `<b style="color:${br.color}">${esc(u.name)}</b> · ${esc(u.blurb)} <span class="hz-effect">${esc(u.effect(lv))}${next}</span>`;
   }
 }

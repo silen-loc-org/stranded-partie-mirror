@@ -272,10 +272,17 @@ export const ashMul = (ash: number) => 1 + 0.1 * ash;
 /** Ash a stand leaves behind when it falls at `wave`. */
 export const ashGain = (wave: number) => Math.floor((wave * wave) / 15);
 
-// ---- team upgrades and supplies (bought from the shared pool) ----------------------
+// ---- the upgrade tree (bought from the shared pool) --------------------------------------
+//
+// Team upgrades form a tree of branches, each with its own colour. A node can
+// be bought once every one of its parents has at least one level. Levels live
+// in one array, indexed by `slot`, that travels in every snapshot and is saved
+// in room state. Slots never move: rooms saved before the tree (when upgrades
+// were a flat list, slots 0-9) keep their levels on the matching nodes, and a
+// node a room already owns stays buyable even if its new parents are not.
 
 export const enum Item {
-  /** 0..8 are weapons, 20..29 team upgrades (20 + slot), 30.. supplies. */
+  /** 0..8 are weapons, 20..29 the first ten upgrades (20 + slot), 30.. supplies, 40.. later upgrades (30 + slot). */
   Damage = 20,
   Vigor = 21,
   Hands = 22,
@@ -288,6 +295,11 @@ export const enum Item {
   Crit = 29,
   Revive = 30,
   Mortar = 31,
+  Scavenger = 40,
+  Mending = 41,
+  Rally = 42,
+  HeavySentry = 43,
+  Servos = 44,
 }
 
 export const enum Up {
@@ -301,15 +313,39 @@ export const enum Up {
   Blast = 7,
   Sentry = 8,
   Crit = 9,
+  Scavenger = 10,
+  Mending = 11,
+  Rally = 12,
+  HeavySentry = 13,
+  Servos = 14,
 }
 
-export const UPGRADE_SLOTS = 10;
+export const UPGRADE_SLOTS = 15;
+
+export const enum Branch {
+  Weapons = 0,
+  Economy = 1,
+  Survival = 2,
+  Machines = 3,
+}
+
+export const BRANCHES: { name: string; color: string; blurb: string }[] = [
+  { name: "Weapons", color: "#ff8a5a", blurb: "Every gun in the camp" },
+  { name: "Economy", color: "#ffd36b", blurb: "Money and the billion" },
+  { name: "Survival", color: "#9fe07a", blurb: "Staying on your feet" },
+  { name: "Machines", color: "#7ecbff", blurb: "Things that fight for you" },
+];
 
 export interface Upgrade {
   id: Item;
   slot: Up;
+  branch: Branch;
+  /** Slots that need at least one level before this one can be bought. */
+  parents: Up[];
+  /** Where it sits in its branch: column and row. */
+  at: [number, number];
   name: string;
-  /** A glyph for the shop card. */
+  /** A glyph for the node. */
   glyph: string;
   blurb: string;
   /** Highest level (255 is as good as endless). */
@@ -323,47 +359,95 @@ const r50 = (n: number) => (n < 1e6 ? Math.round(n / 50) * 50 : Math.round(n / 1
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
 export const UPGRADES: Upgrade[] = [
+  // Weapons: hollow points at the root, quick hands and lucky strikes off it,
+  // split shot and chain lightning below those, and blast rounds once you have both.
   {
-    id: Item.Damage, slot: Up.Damage, name: "Hollow points", glyph: "✦", blurb: "Every gun in the camp hits harder.", max: 255,
+    id: Item.Damage, slot: Up.Damage, branch: Branch.Weapons, parents: [], at: [0.5, 0],
+    name: "Hollow points", glyph: "✦", blurb: "Every gun in the camp hits harder.", max: 255,
     price: (l) => r50(250 * 1.75 ** l), effect: (l) => `×${fmt(damageMul(l), 2)} damage`,
   },
   {
-    id: Item.Bounty, slot: Up.Bounty, name: "Bounty", glyph: "$", blurb: "Every kill pays more into the pool.", max: 255,
-    price: (l) => r50(400 * 2.2 ** l), effect: (l) => `×${fmt(bountyMul(l), 2)} money`,
-  },
-  {
-    id: Item.Legion, slot: Up.Legion, name: "Legion", glyph: "∞", blurb: "Each body you drop counts for more of the billion.", max: 255,
-    price: (l) => r50(1500 * 2.6 ** l), effect: (l) => `×${fmt(legionMul(l), 2)} zombies per kill`,
-  },
-  {
-    id: Item.Split, slot: Up.Split, name: "Split shot", glyph: "⋔", blurb: "Every trigger pull fires extra rounds.", max: 4,
-    price: (l) => r50(2500 * 9 ** l), effect: (l) => (l ? `+${l} round${l > 1 ? "s" : ""} per shot` : "one round per shot"),
-  },
-  {
-    id: Item.Chain, slot: Up.Chain, name: "Chain lightning", glyph: "ϟ", blurb: "Hits arc on to nearby zombies for half damage.", max: 6,
-    price: (l) => r50(2000 * 5.5 ** l), effect: (l) => (l ? `arcs to ${l} more` : "no arcs"),
-  },
-  {
-    id: Item.Blast, slot: Up.Blast, name: "Blast rounds", glyph: "✸", blurb: "Kills burst and tear into the crowd. Chain reactions happen.", max: 6,
-    price: (l) => r50(3000 * 5 ** l), effect: (l) => (l ? `${pct(blastFrac(l))} of max health, ${blastRadius(l).toFixed(1)} m` : "no bursts"),
-  },
-  {
-    id: Item.Sentry, slot: Up.Sentry, name: "Sentries", glyph: "⌖", blurb: "Turrets around the camp shoot on their own.", max: 6,
-    price: (l) => r50(1800 * 5.5 ** l), effect: (l) => (l ? `${l} sentr${l > 1 ? "ies" : "y"}` : "no sentries"),
-  },
-  {
-    id: Item.Crit, slot: Up.Crit, name: "Lucky strikes", glyph: "✧", blurb: "A chance for any hit to deal four times the damage.", max: 6,
-    price: (l) => r50(1200 * 5 ** l), effect: (l) => `${pct(critChance(l))} crit chance`,
-  },
-  {
-    id: Item.Hands, slot: Up.Hands, name: "Quick hands", glyph: "↻", blurb: "Everyone fires and reloads faster.", max: 10,
+    id: Item.Hands, slot: Up.Hands, branch: Branch.Weapons, parents: [Up.Damage], at: [0, 1],
+    name: "Quick hands", glyph: "↻", blurb: "Everyone fires and reloads faster.", max: 10,
     price: (l) => r50(500 * 2.6 ** l), effect: (l) => `${pct(1 / handsMul(l) - 1)} faster`,
   },
   {
-    id: Item.Vigor, slot: Up.Vigor, name: "Thick skin", glyph: "♥", blurb: "More health and faster healing for everyone.", max: 10,
+    id: Item.Crit, slot: Up.Crit, branch: Branch.Weapons, parents: [Up.Damage], at: [1, 1],
+    name: "Lucky strikes", glyph: "✧", blurb: "A chance for any hit to deal four times the damage.", max: 6,
+    price: (l) => r50(1200 * 5 ** l), effect: (l) => `${pct(critChance(l))} crit chance`,
+  },
+  {
+    id: Item.Split, slot: Up.Split, branch: Branch.Weapons, parents: [Up.Hands], at: [0, 2],
+    name: "Split shot", glyph: "⋔", blurb: "Every trigger pull fires extra rounds.", max: 4,
+    price: (l) => r50(2500 * 9 ** l), effect: (l) => (l ? `+${l} round${l > 1 ? "s" : ""} per shot` : "one round per shot"),
+  },
+  {
+    id: Item.Chain, slot: Up.Chain, branch: Branch.Weapons, parents: [Up.Crit], at: [1, 2],
+    name: "Chain lightning", glyph: "ϟ", blurb: "Hits arc on to nearby zombies for half damage.", max: 6,
+    price: (l) => r50(2000 * 5.5 ** l), effect: (l) => (l ? `arcs to ${l} more` : "no arcs"),
+  },
+  {
+    id: Item.Blast, slot: Up.Blast, branch: Branch.Weapons, parents: [Up.Split, Up.Chain], at: [0.5, 3],
+    name: "Blast rounds", glyph: "✸", blurb: "Kills burst and tear into the crowd. Chain reactions happen.", max: 6,
+    price: (l) => r50(3000 * 5 ** l), effect: (l) => (l ? `${pct(blastFrac(l))} of max health, ${blastRadius(l).toFixed(1)} m` : "no bursts"),
+  },
+  // Economy.
+  {
+    id: Item.Bounty, slot: Up.Bounty, branch: Branch.Economy, parents: [], at: [0.5, 0],
+    name: "Bounty", glyph: "$", blurb: "Every kill pays more into the pool.", max: 255,
+    price: (l) => r50(400 * 2.2 ** l), effect: (l) => `×${fmt(bountyMul(l), 2)} money`,
+  },
+  {
+    id: Item.Legion, slot: Up.Legion, branch: Branch.Economy, parents: [Up.Bounty], at: [0, 1],
+    name: "Legion", glyph: "∞", blurb: "Each body you drop counts for more of the billion.", max: 255,
+    price: (l) => r50(1500 * 2.6 ** l), effect: (l) => `×${fmt(legionMul(l), 2)} zombies per kill`,
+  },
+  {
+    id: Item.Scavenger, slot: Up.Scavenger, branch: Branch.Economy, parents: [Up.Bounty], at: [1, 1],
+    name: "Scavenger", glyph: "◈", blurb: "The horde drops power-ups more often, and they wait longer for you.", max: 4,
+    price: (l) => r50(1600 * 4 ** l), effect: (l) => (l ? `×${fmt(scavengerMul(l), 2)} drops` : "normal drops"),
+  },
+  // Survival.
+  {
+    id: Item.Vigor, slot: Up.Vigor, branch: Branch.Survival, parents: [], at: [0.5, 0],
+    name: "Thick skin", glyph: "♥", blurb: "More health and faster healing for everyone.", max: 10,
     price: (l) => r50(600 * 2.5 ** l), effect: (l) => `${maxHp(l)} health`,
   },
+  {
+    id: Item.Mending, slot: Up.Mending, branch: Branch.Survival, parents: [Up.Vigor], at: [0.5, 1],
+    name: "Mending", glyph: "✚", blurb: "Healing starts sooner after a hit and runs faster.", max: 5,
+    price: (l) => r50(1400 * 3.2 ** l), effect: (l) => `heals after ${healDelay(l).toFixed(1)}s, ×${fmt(mendMul(l), 1)}`,
+  },
+  {
+    id: Item.Rally, slot: Up.Rally, branch: Branch.Survival, parents: [Up.Mending], at: [0.5, 2],
+    name: "Rally", glyph: "⚑", blurb: "The downed get back up on their own during a wave, and the stand holds on while they do.", max: 5,
+    price: (l) => r50(6000 * 3.5 ** l), effect: (l) => (l ? `up again after ${rallyS(l)}s` : "stay down until the wave is held"),
+  },
+  // Machines.
+  {
+    id: Item.Sentry, slot: Up.Sentry, branch: Branch.Machines, parents: [], at: [0.5, 0],
+    name: "Sentries", glyph: "⌖", blurb: "Turrets around the camp shoot on their own.", max: 6,
+    price: (l) => r50(1800 * 5.5 ** l), effect: (l) => (l ? `${l} sentr${l > 1 ? "ies" : "y"}` : "no sentries"),
+  },
+  {
+    id: Item.HeavySentry, slot: Up.HeavySentry, branch: Branch.Machines, parents: [Up.Sentry], at: [0, 1],
+    name: "Heavy sentries", glyph: "▣", blurb: "Sentries fire heavier rounds.", max: 255,
+    price: (l) => r50(2200 * 2.4 ** l), effect: (l) => `×${fmt(heavyMul(l), 2)} sentry damage`,
+  },
+  {
+    id: Item.Servos, slot: Up.Servos, branch: Branch.Machines, parents: [Up.Sentry], at: [1, 1],
+    name: "Rapid servos", glyph: "⟳", blurb: "Sentries turn and fire faster.", max: 5,
+    price: (l) => r50(3000 * 4.5 ** l), effect: (l) => `${pct(1 / servoMul(l) - 1)} faster`,
+  },
 ];
+
+/** The upgrade bought as `item`, if it is one. */
+export const upgradeOf = (item: number): Upgrade | undefined => UPGRADES.find((u) => u.id === item);
+
+/** Whether the node can be bought at all: every parent has a level, or the room already owns it. */
+export function unlocked(u: Upgrade, levels: readonly number[]): boolean {
+  return (levels[u.slot] ?? 0) > 0 || u.parents.every((p) => (levels[p] ?? 0) > 0);
+}
 
 export interface Supply {
   id: Item;
@@ -387,6 +471,14 @@ export const legionMul = (lv: number) => 1.3 ** lv;
 export const critChance = (lv: number) => 0.08 * lv;
 export const blastFrac = (lv: number) => 0.2 + 0.1 * lv;
 export const blastRadius = (lv: number) => 2.4 + 0.4 * lv;
+export const scavengerMul = (lv: number) => 1 + 0.35 * lv;
+/** Seconds after a hit before healing starts, and how much faster it heals. */
+export const healDelay = (lv: number) => 4 * 0.78 ** lv;
+export const mendMul = (lv: number) => 1 + 0.25 * lv;
+/** Seconds a downed player waits before getting up by themselves (0 = never). */
+export const rallyS = (lv: number) => (lv ? 40 - 6 * lv : 0);
+export const heavyMul = (lv: number) => 1.5 ** lv;
+export const servoMul = (lv: number) => 0.86 ** lv;
 export const CHAIN_RANGE = 7;
 export const SENTRY_MS = 380;
 export const SENTRY_RANGE = 55;

@@ -3125,6 +3125,169 @@ body[data-view="game"] .toast.show {
   height: 7px;
 }
 
+/* Pale Horde: the upgrade tree at the bench. */
+.hz-shop-card.wide {
+  width: min(1200px, 100%);
+}
+
+.hz-tree {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+}
+
+.hz-branch {
+  border: 1px solid var(--hz-line);
+  border-top: 2px solid var(--c);
+  background: rgba(255, 240, 225, 0.025);
+  padding: 8px 6px 6px;
+}
+
+.hz-branch h4 {
+  margin: 0 4px 4px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--hz-serif);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--c);
+}
+
+.hz-branch h4 small {
+  color: var(--hz-dim);
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+  font-weight: 400;
+}
+
+.hz-branch-body {
+  position: relative;
+}
+
+.hz-branch-body svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.hz-branch-body line {
+  stroke: var(--hz-line);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  stroke-dasharray: 4 4;
+}
+
+.hz-branch-body line.lit {
+  stroke: var(--c);
+  stroke-dasharray: none;
+  opacity: 0.7;
+}
+
+.hz-node {
+  position: absolute;
+  width: 47%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  gap: 4px;
+  justify-items: center;
+  text-align: center;
+  padding: 7px 6px 6px;
+  background: rgb(36, 25, 36);
+  border: 1px solid var(--hz-line);
+}
+
+.hz-node.has {
+  border-color: color-mix(in srgb, var(--c) 55%, transparent);
+}
+
+.hz-node.afford {
+  border-color: rgba(207, 232, 160, 0.6);
+  box-shadow: 0 0 0 1px rgba(207, 232, 160, 0.15);
+}
+
+.hz-node.locked {
+  border-style: dashed;
+}
+
+.hz-node.locked > * {
+  opacity: 0.45;
+}
+
+.hz-node-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hz-node-head b {
+  font-family: var(--hz-serif);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.hz-node .hz-glyph {
+  flex: none;
+  color: var(--c);
+}
+
+.hz-node.has .hz-glyph {
+  border-color: var(--c);
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+}
+
+.hz-node .hz-pips i {
+  width: 7px;
+  height: 7px;
+}
+
+.hz-node .hz-pips i.on {
+  background: var(--c);
+  border-color: var(--c);
+}
+
+.hz-node .hz-effect {
+  font-size: 11px;
+  line-height: 1.2;
+}
+
+.hz-node .hz-btn {
+  justify-self: stretch;
+  padding: 4px 6px;
+}
+
+.hz-node .hz-tag {
+  justify-self: center;
+  padding: 3px 0;
+}
+
+.hz-node-need {
+  font-size: 10px;
+  color: var(--hz-dim);
+  letter-spacing: 0.04em;
+}
+
+.hz-tree-info {
+  margin-top: 8px;
+  min-height: 20px;
+  font-size: 13px;
+  color: var(--hz-dim);
+}
+
+.hz-tree-info .hz-effect {
+  display: inline;
+  margin-left: 6px;
+}
+
 /* ==== perf overlay (toggle with `, or ?perf) ============================== */
 
 .perf-hud {

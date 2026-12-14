@@ -18,8 +18,9 @@ import type { GameContext } from "../types";
 import { Audio, type Sfx } from "./audio";
 import {
   BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
-  UPGRADES, UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul,
-  hitSpheres, insideObstacle, itemName, legionMul, maxHp, money, rayObstacles, regen, resolve, sentryPos, worthAt,
+  UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul, healDelay,
+  hitSpheres, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
+  upgradeOf, worthAt,
   type StationDef, type Weapon,
 } from "./data";
 import { Hud } from "./hud";
@@ -587,6 +588,9 @@ export class Game {
     if (last && s.t <= last.t) return;
     r.buf.push(s);
     if (r.buf.length > 30) r.buf.splice(0, r.buf.length - 30);
+    if (!(r.flags & PFlag.Alive) && s.flags & PFlag.Alive && this.world.phase === Phase.Wave) {
+      this.hud.feed(`<b style="color:${r.color}">${esc(r.name)}</b> is back on their feet`);
+    }
     r.hp = s.hp;
     r.maxHp = s.maxHp;
     r.weapon = s.weapon;
@@ -641,7 +645,7 @@ export class Game {
     const vigorBefore = w.upgrades[Up.Vigor];
     Object.assign(w, {
       run, phase, wave, phaseEnd, pool, left, total: s.total, ash: s.ash, won: s.won || w.won, buffs: [...s.buffs],
-      upgrades: [...upgrades], pickups: s.pickups,
+      upgrades: Array.from({ length: UPGRADE_SLOTS }, (_, i) => upgrades[i] ?? 0), pickups: s.pickups,
     });
     if (upgrades[Up.Vigor] > vigorBefore && this.me.alive) this.me.hp = Math.min(this.maxHp, this.me.hp + 25 * (upgrades[Up.Vigor] - vigorBefore));
   }
@@ -660,7 +664,7 @@ export class Game {
     this.boughtAt = now;
     this.view.purchase(b.cost, STATIONS[stationOf(b.item)]);
     this.audio.play("till", 0.7);
-    const up = UPGRADES.find((u) => u.id === b.item);
+    const up = upgradeOf(b.item);
     if (up) this.world.upgrades[up.slot] = Math.max(this.world.upgrades[up.slot], b.level);
     const mine = b.uid === this.ctx.uid;
     const what = up ? `${up.name} ${roman(b.level)}` : itemName(b.item);
@@ -676,6 +680,13 @@ export class Game {
       this.audio.play("revive");
     }
     if (b.item === Item.Vigor) this.me.hp = Math.min(this.maxHp, this.me.hp + 25);
+  }
+
+  /** Whole seconds until Rally gets me up, or 0 when it won't. */
+  rallyIn(now: number): number {
+    const rally = rallyS(this.world.upgrades[Up.Rally]);
+    if (this.me.alive || !rally || this.world.phase !== Phase.Wave || !this.me.downAt) return 0;
+    return Math.max(1, Math.ceil(rally - (now - this.me.downAt) / 1000));
   }
 
   /** The camp is between waves and nobody has wound the clock yet. */
@@ -754,8 +765,8 @@ export class Game {
   /** Current price of a shop item, or null when it cannot be bought now. */
   priceOf(item: number): number | null {
     if (item < WEAPONS.length) return WEAPONS[item].price;
-    const up = UPGRADES.find((u) => u.id === item);
-    if (up) return this.world.upgrades[up.slot] >= up.max ? null : up.price(this.world.upgrades[up.slot]);
+    const up = upgradeOf(item);
+    if (up) return this.world.upgrades[up.slot] >= up.max || !unlocked(up, this.world.upgrades) ? null : up.price(this.world.upgrades[up.slot]);
     const sup = SUPPLIES.find((s) => s.id === item);
     if (sup) return sup.price(Math.max(1, this.world.wave));
     return null;
@@ -806,7 +817,9 @@ export class Game {
       m.downAt = now;
       this.trigger = false;
       this.net.send(encodeDown({ uid: this.ctx.uid, name: this.ctx.name }));
-      this.hud.announce("You are down", "You stand up again when the wave is held, or when the team buys a Second wind");
+      this.hud.announce("You are down", rallyS(this.world.upgrades[Up.Rally])
+        ? `Rally gets you up in ${rallyS(this.world.upgrades[Up.Rally])}s, or when the wave is held`
+        : "You stand up again when the wave is held, or when the team buys a Second wind");
       this.audio.play("down");
       this.sendState(now);
     }
@@ -862,6 +875,17 @@ export class Game {
     }
     if (!m.alive) {
       m.speed = 0;
+      // Rally: during a wave, the downed get back up by themselves after a while.
+      const rally = rallyS(this.world.upgrades[Up.Rally]);
+      if (rally && this.world.phase === Phase.Wave && m.downAt && now - m.downAt > rally * 1000) {
+        m.alive = true;
+        m.hp = this.maxHp * 0.4;
+        m.downAt = 0;
+        m.lastHurt = now;
+        this.hud.announce("Back on your feet", "Rally got you up. Keep fighting.");
+        this.audio.play("revive", 0.8);
+        this.sendState(now);
+      }
       return;
     }
     let fx = 0;
@@ -918,7 +942,8 @@ export class Game {
     }
     m.speed = Math.hypot(m.vx, m.vz);
     if (m.grounded) m.bob += m.speed * dt * 1.35;
-    if (now - m.lastHurt > 4000) m.hp = Math.min(this.maxHp, m.hp + regen(this.world.upgrades[Up.Vigor]) * dt);
+    const mend = this.world.upgrades[Up.Mending];
+    if (now - m.lastHurt > healDelay(mend) * 1000) m.hp = Math.min(this.maxHp, m.hp + regen(this.world.upgrades[Up.Vigor]) * mendMul(mend) * dt);
     this.grabPickups(now);
     m.hp = Math.min(m.hp, this.maxHp);
 

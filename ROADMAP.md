@@ -6,28 +6,12 @@ Planned work. Each item has a goal and a list of smaller tasks. Tick them off as
 
 Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for every item. The relay has no game logic, and the host runs the world in `sim.ts`. Anything the horde can touch (walls, barriers, machines, totems) is host state. It goes out in the snapshot or as its own event in `wire.ts`, and anything that should outlast a stand is saved in shared room state.
 
-Suggested order. The upgrade tree comes before the base, because the base's pieces are bought in it:
+Suggested order:
 
-1. [Upgrade tree](#upgrade-tree)
-2. [Base building](#base-building)
-3. [More zombie types](#more-zombie-types)
-4. [Roles](#roles)
-5. [More detail](#more-detail)
-
-### Upgrade tree
-
-Replace the flat upgrade list with a tree. Each branch has its own colour, and nodes unlock their children.
-
-- [ ] Design the branches and the nodes in each, for example:
-  - **Weapons** (one colour): Hollow points, Split shot, Lucky strikes, Quick hands, Chain lightning, Blast rounds.
-  - **Economy**: Bounty, Legion, the sniper nest payout.
-  - **Survival**: Thick skin, Second wind, healing.
-  - **Base**: barriers, walls, gates, firing steps, sniper nest, a bigger base.
-  - **Machines**: sentries and later engineer machines.
-- [ ] Data model in `data.ts`: node id, branch, parents, cost curve, max level, effect.
-- [ ] Migrate rooms that already own flat upgrades: map their levels onto the matching nodes, so nobody loses progress.
-- [ ] Tree UI at the upgrade bench: branches in their colours, locked, affordable and owned states, pan or scroll if it gets big.
-- [ ] Keep the endless upgrades (Hollow points, Bounty, Legion) working as repeatable nodes.
+1. [Base building](#base-building)
+2. [More zombie types](#more-zombie-types)
+3. [Roles](#roles)
+4. [More detail](#more-detail)
 
 ### Base building
 
@@ -41,6 +25,7 @@ Turn the camp into a base the team builds up between waves.
 - [ ] **Bigger base**: upgrades that move the wall ring further out and add build plots.
 - [ ] Health bars or damage states for barriers and gates, visible to everyone.
 - [ ] Decide what survives a fallen stand: probably the unlocked upgrades stay but damaged barriers reset to full.
+- [ ] A **Base** branch in the upgrade tree (`UPGRADES` and `BRANCHES` in `data.ts`) for the pieces above: barriers, walls, gates, firing steps, sniper nest and a bigger base. The sniper nest payout can go in the Economy branch.
 
 ### More zombie types
 

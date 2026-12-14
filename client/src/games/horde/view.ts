@@ -15,7 +15,7 @@ import {
 } from "../arcana3d/gl";
 import {
   BASE, BOUND_R, CAMP_R, DITCH, EYE, FOG, GATES, Kind, LANTERNS, MAP, NEST, POWERS, ROAD_W, RUINS, STAKES, STATIONS, STEP_H, Station,
-  TOWER, Up, WALL_R, WEAPONS, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
+  GAS_R, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
@@ -1293,6 +1293,73 @@ export class View {
     if (this.decals.length > MAX_DECALS) this.decals.shift();
   }
 
+  /** A glob of acid in flight from a spitter. */
+  spitAcid(x0: number, z0: number, x1: number, z1: number, ms: number): void {
+    this.acid.push({ x0, z0, x1, z1, t0: this.game.net.now(), ms });
+  }
+
+  /** A bloater's cloud, hanging over (x, z) until `until`. */
+  gas(x: number, z: number, until: number): void {
+    this.clouds.push({ x, z, until });
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 1.2;
+      this.emit({
+        x: x + Math.cos(a) * r, y: 1 + Math.random(), z: z + Math.sin(a) * r, vx: Math.cos(a) * 3, vy: Math.random() * 1.5, vz: Math.sin(a) * 3,
+        life: 0.8 + Math.random() * 0.6, size: 0.4 + Math.random() * 0.4, grow: 1.2, c: rgb(Math.random() < 0.5 ? "#b0c86a" : "#c89ac8"),
+        a: 0.55, kind: 0, drag: 2.5, grav: 0,
+      });
+    }
+  }
+
+  private acid: { x0: number; z0: number; x1: number; z1: number; t0: number; ms: number }[] = [];
+  private clouds: { x: number; z: number; until: number }[] = [];
+  private gasAcc = 0;
+
+  /** Acid globs arcing through the air and splashing down; bloater clouds drifting. */
+  private drawHazards(now: number, dt: number): void {
+    const green = rgb("#9dff4a");
+    this.acid = this.acid.filter((a) => {
+      const u = (now - a.t0) / a.ms;
+      if (u >= 1) {
+        for (let i = 0; i < 14; i++) {
+          this.emit({
+            x: a.x1, y: 0.15, z: a.z1, vx: (Math.random() - 0.5) * 5, vy: 1 + Math.random() * 2.5, vz: (Math.random() - 0.5) * 5,
+            life: 0.4 + Math.random() * 0.4, size: 0.08 + Math.random() * 0.08, grow: -0.05, c: green, a: 1, kind: 2, drag: 1.5, grav: 9,
+          });
+        }
+        this.decals.push({ x: a.x1, z: a.z1, size: 1.6, rot: Math.random() * 6.28, c: rgb("#3e5a1c"), a: 0.7, kind: 1, born: now });
+        if (this.decals.length > MAX_DECALS) this.decals.shift();
+        this.game.audio.play("splat", this.game.volumeAt(a.x1, a.z1));
+        return false;
+      }
+      const d = Math.hypot(a.x1 - a.x0, a.z1 - a.z0);
+      const x = a.x0 + (a.x1 - a.x0) * u;
+      const z = a.z0 + (a.z1 - a.z0) * u;
+      const y = 1.6 * (1 - u) + 0.1 * u + 4 * (1 + d * 0.18) * u * (1 - u);
+      this.glows.push({ x, y, z, s: 0.35, c: green, a: 1 });
+      if (Math.random() < 0.5) {
+        this.emit({ x, y, z, vx: 0, vy: 0, vz: 0, life: 0.3, size: 0.12, grow: -0.2, c: green, a: 0.8, kind: 0, add: true, drag: 0, grav: 2 });
+      }
+      return true;
+    });
+    this.clouds = this.clouds.filter((c) => c.until > now);
+    this.gasAcc += dt * 14;
+    while (this.gasAcc > 1) {
+      this.gasAcc--;
+      for (const c of this.clouds) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * GAS_R;
+        this.emit({
+          x: c.x + Math.cos(a) * r, y: 0.3 + Math.random() * 1.2, z: c.z + Math.sin(a) * r, vx: (Math.random() - 0.5) * 0.4, vy: 0.2 + Math.random() * 0.3,
+          vz: (Math.random() - 0.5) * 0.4, life: 1.2 + Math.random() * 0.8, size: 0.6 + Math.random() * 0.5, grow: 0.5,
+          c: rgb(Math.random() < 0.5 ? "#a8c060" : "#b890c0"), a: 0.35, kind: 0, drag: 0.5, grav: 0,
+        });
+      }
+    }
+    for (const c of this.clouds) this.frameDecals.push({ x: c.x, z: c.z, size: GAS_R * 2, rot: 0, c: rgb("#7a9a3a"), a: 0.22, kind: 0, born: 0 });
+  }
+
   floater(x: number, y: number, z: number, text: string, color: string, big: boolean): void {
     this.floaters.push({ x, y, z, text, color, t0: this.game.net.now(), big });
     if (this.floaters.length > 60) this.floaters.shift();
@@ -1503,6 +1570,7 @@ export class View {
     this.drawCamp(now, dt);
     this.drawSentries(now);
     this.drawBarricades();
+    this.drawHazards(now, dt);
     this.drawPickups(now);
     if (me.alive) this.drawGun();
     for (const [x, z] of LANTERNS) {
@@ -1762,14 +1830,15 @@ export class View {
   }
 
   private colorsOf(z: ZView): { skin: Vec3; cloth: Vec3; pants: Vec3; eyes: Vec3 } {
-    let c = this.zcol.get(z.id);
+    const key = z.id * 16 + z.kind;
+    let c = this.zcol.get(key);
     if (!c || this.zcol.size > 600) {
       if (this.zcol.size > 600) this.zcol.clear();
       const def = ZOMBIES[z.kind];
       const h = (z.id * 2654435761) >>> 0;
       const cloth = rgb(def.cloth[h % def.cloth.length]);
       c = { skin: rgb(def.skin[(h >>> 8) % def.skin.length]), cloth, pants: shade(cloth, 0.55), eyes: rgb(def.eyes) };
-      this.zcol.set(z.id, c);
+      this.zcol.set(key, c);
     }
     return c;
   }
@@ -1799,26 +1868,34 @@ export class View {
       return o;
     };
     const root = rotateY(translate(identity(), z.x, this.game.riseOffset(z) - sink, z.z), -z.yaw);
-    if (fall) rotateX(root, fall * fall * 1.5);
+    if (fall) rotateX(root, fall * fall * (z.kind === ZKind.Crawler ? 0.3 : 1.5));
     const sw = Math.sin(z.phase);
-    const runner = z.kind === 1;
-    const brute = z.kind === 2;
-    const wide = brute ? 1.3 : runner ? 0.85 : 1;
-    // Legs.
+    const k = z.kind;
+    const runner = k === ZKind.Runner;
+    const brute = k === ZKind.Brute;
+    const crawler = k === ZKind.Crawler;
+    const wide = brute || k === ZKind.Ram ? 1.3 : k === ZKind.Bloater ? 1.55 : runner ? 0.85 : k === ZKind.Screamer ? 0.75 : 1;
+    const hip = (def.hip ?? 0.95) * s;
+    const still = z.dying ? 0 : 1;
+    // Legs: striding, or dragged behind a crawler.
     for (const side of [-1, 1]) {
-      const m = rotateX(translate(clone(root), side * 0.13 * s * wide, 0.95 * s, 0), side * sw * (runner ? 0.8 : 0.5) * (z.dying ? 0 : 1));
+      const swing = crawler ? -1.45 + side * sw * 0.15 : side * sw * (runner ? 0.8 : 0.5) * still;
+      const m = rotateX(translate(clone(root), side * 0.13 * s * wide, hip, 0), swing);
       this.push(at(m, 0, -0.45 * s, 0, 0.17 * s * wide, 0.9 * s, 0.2 * s), tint(pal.pants));
     }
     // Torso, swaying as it walks.
     const bob = Math.abs(Math.cos(z.phase)) * 0.05 * s;
-    const tm = rotateZ(rotateX(translate(clone(root), 0, 0.95 * s + bob, 0), -def.lean - z.attack * 0.15), sw * 0.07);
+    const tm = rotateZ(rotateX(translate(clone(root), 0, hip + bob, 0), -def.lean - z.attack * 0.15), sw * 0.07);
     this.push(at(tm, 0, 0.33 * s, 0, 0.46 * s * wide, 0.66 * s, 0.27 * s), tint(pal.cloth));
-    // Head, lolling.
-    const hm = rotateX(rotateZ(translate(clone(tm), 0, 0.66 * s, 0), Math.sin(z.phase * 0.5 + z.id) * 0.18), def.lean * 0.4);
+    // Head, lolling (a screamer's is thrown back, mouth open).
+    const tilt = k === ZKind.Screamer ? -0.45 - 0.15 * Math.sin(now / 160) : def.lean * 0.4;
+    const hm = rotateX(rotateZ(translate(clone(tm), 0, 0.66 * s, 0), Math.sin(z.phase * 0.5 + z.id) * 0.18), tilt);
     this.push(at(hm, 0, 0.15 * s, 0, 0.27 * s, 0.3 * s, 0.27 * s), tint(pal.skin));
-    this.push(at(hm, 0, 0.06 * s, -0.135 * s, 0.13 * s, 0.045 * s, 0.02 * s), tint(INK));
+    const mouth = k === ZKind.Screamer ? 0.12 : 0.045;
+    this.push(at(hm, 0, 0.06 * s, -0.135 * s, 0.13 * s, mouth * s, 0.02 * s), tint(INK));
     // A torn, darker patch on the shirt.
     this.push(at(tm, 0.08 * s, 0.22 * s, -0.135 * s, 0.18 * s, 0.22 * s, 0.01 * s), tint(shade(pal.cloth, 0.6)));
+    this.dressZombie(z, k, s, wide, tm, hm, tint, now);
     if (!z.dying) {
       for (const side of [-1, 1]) this.push(at(hm, side * 0.065 * s, 0.18 * s, -0.14 * s, 0.06 * s, 0.035 * s, 0.02 * s), pal.eyes, 1);
       const eye = apply(hm, 0, 0.18 * s, -0.16 * s);
@@ -1826,17 +1903,48 @@ export class View {
       const glow = 0.07 + dist * 0.009;
       this.glows.push({ x: eye[0], y: eye[1], z: eye[2], s: glow, c: pal.eyes, a: Math.min(1.6, 0.2 + dist / 45) });
     }
-    // Arms: reaching forward (runners swing them back), raking when they attack.
-    const reach = runner ? -0.5 : brute ? 0.6 : 1.3;
-    const swing = runner ? 0.9 : 0.12;
+    // Arms: reaching forward (runners swing them back, crawlers haul themselves along, screamers throw them up), raking when they attack.
+    const reach = runner ? -0.5 : brute ? 0.6 : k === ZKind.Ram ? 0.9 : crawler ? 2.0 : k === ZKind.Screamer ? 2.7 : 1.3;
+    const swing = runner ? 0.9 : crawler ? 0.4 : 0.12;
+    const thick = brute || k === ZKind.Ram ? 1.4 : k === ZKind.Bloater ? 1.25 : 1;
     for (const side of [-1, 1]) {
       const rake = 2.1 + Math.sin(now / 85 + side) * 0.7;
-      const base = reach + (runner ? -side * sw * swing : Math.sin(z.phase * 0.5 + side) * swing);
+      const base = reach + (runner || crawler ? -side * sw * swing : Math.sin(z.phase * 0.5 + side) * swing);
       const a = base + (rake - base) * z.attack;
-      const am = rotateZ(rotateX(translate(clone(tm), side * 0.3 * s * wide, 0.6 * s, 0), a), side * 0.1);
-      this.push(at(am, 0, -0.32 * s, 0, 0.13 * s * (brute ? 1.4 : 1), 0.66 * s, 0.13 * s * (brute ? 1.4 : 1)), tint(side < 0 ? pal.skin : shade(pal.skin, 0.92)));
+      const am = rotateZ(rotateX(translate(clone(tm), side * 0.3 * s * wide, 0.6 * s, 0), a), side * (k === ZKind.Screamer ? 0.5 : 0.1));
+      this.push(at(am, 0, -0.32 * s, 0, 0.13 * s * thick, 0.66 * s, 0.13 * s * thick), tint(side < 0 ? pal.skin : shade(pal.skin, 0.92)));
     }
     if (!z.dying || fall < 1) this.frameDecals.push({ x: z.x, z: z.z, size: def.r * 1.7, rot: 0, c: INK, a: 0.35, kind: 0, born: 0 });
+  }
+
+  /** What sets each special kind apart: a spitter's acid sack, a bloater's belly, plates and helmets. */
+  private dressZombie(z: ZView, k: number, s: number, wide: number, tm: Mat4, hm: Mat4, tint: (c: Vec3) => Vec3, now: number): void {
+    if (k === ZKind.Spitter) {
+      const swell = 1 + 0.25 * z.attack + 0.06 * Math.sin(now / 200 + z.id);
+      this.push(at(hm, 0, -0.03 * s, -0.11 * s, 0.24 * s * swell, 0.17 * s * swell, 0.17 * s * swell), tint(rgb("#8fd14a")), 0.35);
+      this.push(at(tm, 0, 0.62 * s, -0.05 * s, 0.2 * s, 0.1 * s, 0.2 * s), tint(rgb("#6fa83a")), 0.2);
+    } else if (k === ZKind.Bloater) {
+      this.push(at(tm, 0, 0.24 * s, -0.16 * s, 0.6 * s, 0.56 * s, 0.4 * s), tint(rgb("#c49aa8")));
+      for (const [x, y] of [[-0.18, 0.36], [0.16, 0.14], [0.05, 0.42], [-0.08, 0.08]]) {
+        this.push(at(tm, x * s, y * s, -0.37 * s, 0.09 * s, 0.09 * s, 0.04 * s), tint(rgb("#ffd36b")), 0.5);
+      }
+    } else if (k === ZKind.Ram) {
+      const iron = tint(rgb("#4a4e56"));
+      this.push(at(hm, 0, 0.2 * s, -0.04 * s, 0.34 * s, 0.24 * s, 0.38 * s), iron);
+      this.push(at(hm, 0, 0.12 * s, -0.2 * s, 0.3 * s, 0.08 * s, 0.04 * s), tint(rgb("#2e3036")));
+      for (const side of [-1, 1]) this.push(at(tm, side * 0.3 * s * wide, 0.62 * s, 0, 0.26 * s, 0.14 * s, 0.34 * s), iron);
+    } else if (k === ZKind.Armoured) {
+      const steel = tint(rgb("#7a808a"));
+      this.push(at(tm, 0, 0.36 * s, -0.02 * s, 0.52 * s, 0.5 * s, 0.33 * s), steel);
+      this.push(at(tm, 0, 0.36 * s, -0.19 * s, 0.06 * s, 0.46 * s, 0.01 * s), tint(rgb("#5a606a")));
+      for (const side of [-1, 1]) this.push(at(tm, side * 0.3 * s, 0.62 * s, 0, 0.22 * s, 0.12 * s, 0.32 * s), steel);
+    } else if (k === ZKind.Screamer && !z.dying) {
+      // The call: a pale pulse that swells and fades.
+      const t = ((now + z.id * 137) % 1400) / 1400;
+      const head = apply(hm, 0, 0.1 * s, -0.12 * s);
+      this.glows.push({ x: head[0], y: head[1], z: head[2], s: 0.3 + t * 1.6, c: rgb("#f4e6ff"), a: 0.5 * (1 - t) });
+      this.frameDecals.push({ x: z.x, z: z.z, size: 1 + t * 4, rot: 0, c: rgb("#e8d8ff"), a: 0.18 * (1 - t), kind: 0, born: 0 });
+    }
   }
 
   private drawSurvivor(r: Survivor): void {
@@ -2297,9 +2405,9 @@ export class View {
     for (const z of game.zviews.values()) {
       if (z.dying) continue;
       const [x, y, d] = toR(z.x, z.z);
-      c.fillStyle = z.kind === 2 ? "#ff3b3b" : z.kind === 1 ? "#7ef0ff" : "#ff9248";
+      c.fillStyle = ZOMBIES[z.kind]?.eyes ?? "#ff9248";
       c.globalAlpha = d > range ? 0.5 : 0.95;
-      const s = (z.kind === 2 ? 3.5 : 2.2) * k;
+      const s = ((ZOMBIES[z.kind]?.size ?? 1) > 1.2 ? 3.5 : 2.2) * k;
       c.beginPath();
       c.arc(x, y, s, 0, Math.PI * 2);
       c.fill();

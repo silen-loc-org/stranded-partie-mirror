@@ -572,6 +572,18 @@ export const enum ZKind {
   Shambler = 0,
   Runner = 1,
   Brute = 2,
+  /** Low and quick; slips under barricades. */
+  Crawler = 3,
+  /** Stops at range and lobs acid at players and barricades. */
+  Spitter = 4,
+  /** Slow and swollen; bursts into a choking cloud. */
+  Bloater = 5,
+  /** Ignores players and batters the barricades. */
+  Ram = 6,
+  /** Hangs back and hurries the horde around it. */
+  Screamer = 7,
+  /** Plated: shrugs off body hits, not head shots. */
+  Armoured = 8,
 }
 
 export interface ZombieDef {
@@ -586,6 +598,14 @@ export interface ZombieDef {
   r: number;
   /** Forward lean of the torso, radians. */
   lean: number;
+  /** Hip height, as a share of `size` (0.95 stands up; crawlers are low). */
+  hip?: number;
+  /** Share of body-hit damage that gets through (head shots always count in full). */
+  armour?: number;
+  /** First wave it walks in. */
+  from: number;
+  /** One line for the feed the first time it shows up in a stand. */
+  intro: string;
   skin: string[];
   cloth: string[];
   eyes: string;
@@ -593,18 +613,63 @@ export interface ZombieDef {
 
 export const ZOMBIES: ZombieDef[] = [
   {
-    name: "shambler", hp: (w) => 70 * hpScale(w), speed: 2.3, damage: 12, reward: 40, size: 1, r: 0.45, lean: 0.22,
+    name: "shambler", hp: (w) => 70 * hpScale(w), speed: 2.3, damage: 12, reward: 40, size: 1, r: 0.45, lean: 0.22, from: 1, intro: "",
     skin: ["#d8d0bb", "#b9c2a4", "#c7b9a8", "#a8b59c"], cloth: ["#7c4434", "#394866", "#8a7440", "#4b5a4a", "#5e3d5a"], eyes: "#ff9248",
   },
   {
-    name: "runner", hp: (w) => 45 * hpScale(w), speed: 5.2, damage: 8, reward: 60, size: 0.9, r: 0.4, lean: 0.55,
+    name: "runner", hp: (w) => 45 * hpScale(w), speed: 5.2, damage: 8, reward: 60, size: 0.9, r: 0.4, lean: 0.55, from: 2, intro: "",
     skin: ["#c9d4cf", "#b4c4c6"], cloth: ["#2d3f4c", "#3c2f45"], eyes: "#7ef0ff",
   },
   {
-    name: "brute", hp: (w) => 520 * hpScale(w), speed: 1.8, damage: 32, reward: 320, size: 1.65, r: 0.8, lean: 0.3,
+    name: "brute", hp: (w) => 520 * hpScale(w), speed: 1.8, damage: 32, reward: 320, size: 1.65, r: 0.8, lean: 0.3, from: 4, intro: "",
     skin: ["#a99a8a", "#9aa18a"], cloth: ["#5a2a24", "#3a3424"], eyes: "#ff3b3b",
   },
+  {
+    name: "crawler", hp: (w) => 35 * hpScale(w), speed: 3.4, damage: 7, reward: 55, size: 0.85, r: 0.32, lean: 1.35, hip: 0.34, from: 3,
+    intro: "drag themselves along the ground, hard to hit, and slip under barricades.",
+    skin: ["#cfc6a6", "#b8ad8c"], cloth: ["#3a332a", "#4a3a2e"], eyes: "#ffe14a",
+  },
+  {
+    name: "spitter", hp: (w) => 55 * hpScale(w), speed: 2.1, damage: 14, reward: 90, size: 1, r: 0.42, lean: 0.45, from: 5,
+    intro: "stop at range and lob acid. Keep moving, or close in.",
+    skin: ["#b6c98e", "#a8bf86"], cloth: ["#3e4a2a", "#4b4a2e"], eyes: "#9dff4a",
+  },
+  {
+    name: "bloater", hp: (w) => 200 * hpScale(w), speed: 1.5, damage: 16, reward: 150, size: 1.3, r: 0.7, lean: 0.08, from: 7,
+    intro: "burst into a choking cloud when they die. Shoot them far off.",
+    skin: ["#c9b0b8", "#bca3b4"], cloth: ["#5a3a4e", "#4e3a52"], eyes: "#ff6ad5",
+  },
+  {
+    name: "ram", hp: (w) => 380 * hpScale(w), speed: 2.4, damage: 28, reward: 260, size: 1.45, r: 0.75, lean: 0.75, from: 8,
+    intro: "ignore you and go straight for the barricades. Stop them at the gates.",
+    skin: ["#9c9184", "#8f8a7c"], cloth: ["#3b2c22", "#2e2a26"], eyes: "#ff7a2a",
+  },
+  {
+    name: "screamer", hp: (w) => 60 * hpScale(w), speed: 2.8, damage: 6, reward: 160, size: 1.0, r: 0.4, lean: 0.02, from: 10,
+    intro: "hang back and hurry every zombie near them. Kill them first.",
+    skin: ["#e4ddd4", "#d8d4cc"], cloth: ["#2a2430", "#3a2c3a"], eyes: "#ffffff",
+  },
+  {
+    name: "armoured", hp: (w) => 260 * hpScale(w), speed: 2.0, damage: 20, reward: 220, size: 1.12, r: 0.5, lean: 0.2, armour: 0.25, from: 12,
+    intro: "wear plates that stop three quarters of a body hit. Aim for the head.",
+    skin: ["#b7b0a6", "#aaa79c"], cloth: ["#4a4e56", "#3e434a"], eyes: "#6aa8ff",
+  },
 ];
+
+/** How far a spitter stands off, how far its acid splashes, and how far a screamer's call carries. */
+export const SPIT_RANGE = 13;
+export const SPLASH_R = 1.8;
+export const SCREAM_R = 11;
+/** How much faster zombies near a screamer walk. */
+export const SCREAM_MUL = 1.4;
+/** A bloater's cloud: radius, how long it hangs, damage per second (grows with the wave). */
+export const GAS_R = 3.2;
+export const GAS_MS = 4500;
+export const gasDps = (wave: number) => 12 * (1 + 0.1 * Math.max(0, wave - 1));
+/** Rams hit barricades this much harder than other zombies. */
+export const RAM_GATE = 3;
+/** Damage a hit on a zombie does, after armour. */
+export const armoured = (kind: ZKind, damage: number, head: boolean): number => (head ? damage : damage * (ZOMBIES[kind]?.armour ?? 1));
 
 /** Far from any player the horde lopes across the field faster than it fights. */
 export const FAR_SPEED = 4;
@@ -623,8 +688,25 @@ export function maxAlive(players: number): number {
   return Math.min(70, 26 + 8 * Math.max(1, players));
 }
 
-export function pickKind(wave: number, n: number, rnd: number): ZKind {
+/** How often each special kind turns up among the specials. */
+const SPECIAL_WEIGHT: [ZKind, number][] = [
+  [ZKind.Crawler, 3], [ZKind.Spitter, 2], [ZKind.Bloater, 2], [ZKind.Ram, 1], [ZKind.Screamer, 1], [ZKind.Armoured, 2],
+];
+
+/** The kind of the `n`th zombie of a wave. `rnd` and `rnd2` are uniform in [0, 1). */
+export function pickKind(wave: number, n: number, rnd: number, rnd2 = rnd): ZKind {
   if (wave >= 4 && n % Math.max(6, 14 - wave) === 5) return ZKind.Brute;
+  // A kind's first wave always brings a few of it early on.
+  for (const [k] of SPECIAL_WEIGHT) if (ZOMBIES[k].from === wave && (n === 3 || n === 9 || n === 15)) return k;
+  const open = SPECIAL_WEIGHT.filter(([k]) => ZOMBIES[k].from <= wave);
+  if (open.length && rnd2 < Math.min(0.36, 0.06 + 0.02 * wave)) {
+    const total = open.reduce((a, [, w]) => a + w, 0);
+    let x = rnd * total;
+    for (const [k, w] of open) {
+      if ((x -= w) < 0) return k;
+    }
+    return open[open.length - 1][0];
+  }
   if (wave >= 2 && rnd < Math.min(0.45, 0.12 + 0.05 * wave)) return ZKind.Runner;
   return ZKind.Shambler;
 }
@@ -1136,7 +1218,7 @@ export function hitSpheres(kind: ZKind, x: number, z: number, yaw: number): { x:
   const s = d.size;
   const fx = Math.sin(yaw);
   const fz = -Math.cos(yaw);
-  const hip = 0.95 * s;
+  const hip = (d.hip ?? 0.95) * s;
   const at = (len: number) => ({ y: hip + Math.cos(d.lean) * len * s, f: Math.sin(d.lean) * len * s });
   const chest = at(0.38);
   const head = at(0.82);

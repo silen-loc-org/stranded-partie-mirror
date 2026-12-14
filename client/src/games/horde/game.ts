@@ -20,7 +20,7 @@ import {
   BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
   UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul, healDelay,
   hitSpheres, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
-  upgradeOf, worthAt, BASE, Branch, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
+  upgradeOf, worthAt, BASE, Branch, GAS_MS, GAS_R, armoured, gasDps, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
   type Gate, type StationDef, type Weapon,
 } from "./data";
 import { Hud } from "./hud";
@@ -190,6 +190,10 @@ export interface Spot {
 }
 
 const COMPASS = ["east", "south", "west", "north"];
+/** What each kind sounds like when it is the one you hear. */
+const VOICE: Partial<Record<number, Sfx>> = {
+  [ZKind.Crawler]: "skitter", [ZKind.Spitter]: "gurgle", [ZKind.Bloater]: "bloat", [ZKind.Ram]: "bellow", [ZKind.Screamer]: "scream",
+};
 /** "north gap" for the sandbags, "north gate" for the palisade. */
 export const gateName = (g: Gate): string => `${COMPASS[g.id % 4]} ${g.outer ? "gate" : "gap"}`;
 
@@ -215,7 +219,7 @@ export class Game {
   /** When the room put down its billionth zombie (0 = not yet), and who was there. */
   victory = { at: 0, names: "", seen: false };
   private picking = new Map<number, number>();
-  private sfxAt = { kill: 0, blast: 0, sentry: 0, burrow: 0 };
+  private sfxAt = { kill: 0, blast: 0, sentry: 0, burrow: 0, clank: 0 };
   private syncedAt = 0;
   private bruteFeedWave = -1;
   zviews = new Map<number, ZView>();
@@ -425,10 +429,17 @@ export class Game {
         if (replay) break;
         const a = msg.m;
         const z = this.zviews.get(a.zid);
-        if (z) this.audio.play("swipe", this.volumeAt(z.x, z.z) * 0.8);
+        if (z && z.kind !== ZKind.Spitter) this.audio.play("swipe", this.volumeAt(z.x, z.z) * 0.8);
         if (a.target === this.net.id) this.takeHit(a.damage, now);
         break;
       }
+      case Msg.Spit:
+        if (!replay) {
+          const sp = msg.m;
+          this.view.spitAcid(sp.x0, sp.z0, sp.x1, sp.z1, sp.ms);
+          this.audio.play("spit", this.volumeAt(sp.x0, sp.z0));
+        }
+        break;
       case Msg.Buy:
         if (!replay && this.director) this.director.buy(msg.m, from);
         break;
@@ -532,6 +543,13 @@ export class Game {
       z.dying = now;
       z.hp = 0;
       this.view.burstInk(z.x, z.z, ZOMBIES[z.kind]?.size ?? 1);
+      // A bloater bursts into a cloud that chokes anyone inside it.
+      if (z.kind === ZKind.Bloater) {
+        this.gases.push({ x: k.x, z: k.z, until: now + GAS_MS });
+        this.view.gas(k.x, k.z, now + GAS_MS);
+        this.audio.play("pop", this.volumeAt(k.x, k.z));
+        if (Math.hypot(k.x - this.me.x, k.z - this.me.z) < 12) this.shake = Math.min(1, this.shake + 0.3);
+      }
     }
     this.view.decal(k.x, k.z, 1, 0.9 + Math.random() * 0.8);
     // The billion counter on every screen jumps at once, not at the next snapshot.
@@ -628,6 +646,8 @@ export class Game {
       this.gun.ammo = WEAPONS.map((x) => x.mag);
       this.gun.reloadEnd = 0;
       this.spent.clear();
+      this.seenKinds.clear();
+      this.gases = [];
       this.me.kills = 0;
       this.spawnMe();
       this.hud.announce(
@@ -798,6 +818,37 @@ export class Game {
 
   /** When E last mended a barricade. */
   private repairAt = 0;
+  /** Bloater clouds still hanging, and the gas damage owed but not yet taken. */
+  private gases: { x: number; z: number; until: number }[] = [];
+  private gasOwed = 0;
+  /** Special kinds already introduced in the feed this stand. */
+  private seenKinds = new Set<number>();
+  private screamAt = 0;
+
+  /** Choke in any bloater cloud you stand in. */
+  private breathe(now: number, dt: number): void {
+    if (!this.gases.length) return;
+    this.gases = this.gases.filter((g) => g.until > now);
+    const m = this.me;
+    if (!m.alive || m.y > 2.5) return;
+    if (this.gases.some((g) => Math.hypot(g.x - m.x, g.z - m.z) < GAS_R)) {
+      this.gasOwed += gasDps(this.world.wave) * dt;
+      if (this.gasOwed >= 4) {
+        this.takeHit(this.gasOwed, now);
+        this.gasOwed = 0;
+      }
+    } else this.gasOwed = 0;
+  }
+
+  /** The first time a special kind walks in each stand, the feed says what it does. */
+  private introduce(kind: number): void {
+    if (kind < ZKind.Crawler || this.seenKinds.has(kind)) return;
+    this.seenKinds.add(kind);
+    const def = ZOMBIES[kind];
+    if (!def) return;
+    const name = def.name[0].toUpperCase() + def.name.slice(1) + (def.name.endsWith("ed") ? " zombies" : "s");
+    this.hud.feed(`<b style="color:${def.eyes}">${name}</b> ${esc(def.intro)}`);
+  }
 
   /** Pick the spot E would use: the nearest one in reach, favouring the one you look at. */
   private updateFocus(): void {
@@ -1205,10 +1256,20 @@ export class Game {
       h.zv.flash = 1;
       const crit = (h.flags & HFlag.Crit) !== 0;
       const head = (h.flags & HFlag.Head) !== 0;
-      this.view.splash(h.x, h.y, h.z, w.fire === Kind.Flame ? 2 : crit ? 14 : 8);
+      // Plates turn body hits into sparks.
+      const plated = !head && (ZOMBIES[h.zv.kind]?.armour ?? 1) < 1;
+      const dealt = armoured(h.zv.kind, hit.damage, head);
+      if (plated) {
+        this.view.splash(h.x, h.y, h.z, 2);
+        this.view.light(h.x, h.y, h.z, "#ffd27a", 3, 80);
+        if (now - this.sfxAt.clank > 60) {
+          this.sfxAt.clank = now;
+          this.audio.play("clank", 0.5);
+        }
+      } else this.view.splash(h.x, h.y, h.z, w.fire === Kind.Flame ? 2 : crit ? 14 : 8);
       if (w.fire !== Kind.Flame || crit || Math.random() < 0.25) {
-        const text = insta ? "✕" : crit ? `${fmt(hit.damage)}!` : fmt(hit.damage);
-        const color = insta ? POWERS[Power.Insta].color : crit ? "#ff6b5a" : head ? "#ffd36b" : h.flags & HFlag.Chain ? "#9fd8ff" : "#f4ead8";
+        const text = insta ? "✕" : crit ? `${fmt(dealt)}!` : fmt(dealt);
+        const color = insta ? POWERS[Power.Insta].color : plated ? "#9aa3b0" : crit ? "#ff6b5a" : head ? "#ffd36b" : h.flags & HFlag.Chain ? "#9fd8ff" : "#f4ead8";
         this.view.floater(h.x, h.y + 0.3, h.z, text, color, crit);
       }
       anyHead ||= head;
@@ -1421,10 +1482,11 @@ export class Game {
         }
       }
       this.zviews.set(id, v);
+      this.introduce(kind);
     }
     if (v.dying) return;
     const moved = Math.hypot(x - v.x, z - v.z);
-    v.phase += moved * (kind === 1 ? 2.3 : 1.9) / (ZOMBIES[kind]?.size ?? 1);
+    v.phase += moved * (kind === ZKind.Runner ? 2.3 : kind === ZKind.Crawler ? 3.2 : 1.9) / (ZOMBIES[kind]?.size ?? 1);
     v.x = x;
     v.z = z;
     v.yaw = yaw;
@@ -1516,8 +1578,24 @@ export class Game {
           near = z;
         }
       }
-      if (near) this.audio.play("groan", 0.25 + 0.75 * (1 - best / 30));
+      if (near) this.audio.play(VOICE[near.kind] ?? "groan", 0.25 + 0.75 * (1 - best / 30));
     }
+    // Screamers are heard from far off.
+    if (now > this.screamAt) {
+      this.screamAt = now + 2200 + Math.random() * 1600;
+      let best = 70;
+      let loud: ZView | null = null;
+      for (const z of this.zviews.values()) {
+        if (z.kind !== ZKind.Screamer || z.dying) continue;
+        const d = Math.hypot(z.x - this.me.x, z.z - this.me.z);
+        if (d < best) {
+          best = d;
+          loud = z;
+        }
+      }
+      if (loud) this.audio.play("scream", 0.3 + 0.7 * (1 - best / 70));
+    }
+    this.breathe(now, dt);
     if (this.synced && now - this.lastSend >= SEND_INTERVAL) this.sendState(now);
     this.shownPool += (this.world.pool - this.shownPool) * Math.min(1, dt * 8);
     if (Math.abs(this.world.pool - this.shownPool) < 1) this.shownPool = this.world.pool;

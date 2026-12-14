@@ -8,23 +8,8 @@ Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for ever
 
 Suggested order:
 
-1. [More zombie types](#more-zombie-types)
-2. [Roles](#roles)
-3. [More detail](#more-detail)
-
-### More zombie types
-
-Today there are shamblers, runners, brutes and burrowers.
-
-- [ ] Pick a set and the wave each one starts at. Ideas:
-  - **Spitter**: stops at range and lobs acid at players or barriers.
-  - **Crawler**: low and small, harder to hit, slips through gaps.
-  - **Bloater**: slow, bursts into a cloud that hurts when killed up close.
-  - **Wall-breaker**: ignores players and goes straight for barriers and gates.
-  - **Screamer**: speeds up the zombies near it until it dies.
-  - **Armoured**: takes reduced damage unless hit in the head.
-- [ ] Give each one its own silhouette, colour and sound, so players recognise it in the fog.
-- [ ] Add each one to the snapshot and to the wave mix in `sim.ts`.
+1. [Roles](#roles)
+2. [More detail](#more-detail)
 
 ### Roles
 

@@ -4,7 +4,8 @@
 export type Sfx =
   | "pistol" | "smg" | "shotgun" | "rifle" | "flame" | "sniper" | "launcher" | "minigun" | "rail"
   | "boom" | "hit" | "head" | "kill" | "hurt" | "reload" | "empty" | "swap" | "groan" | "swipe"
-  | "till" | "chime" | "deny" | "wave" | "clear" | "down" | "revive" | "whistle" | "spin";
+  | "till" | "chime" | "deny" | "wave" | "clear" | "down" | "revive" | "whistle" | "spin"
+  | "skitter" | "gurgle" | "spit" | "splat" | "bloat" | "pop" | "bellow" | "scream" | "clank";
 
 export class Audio {
   private ctx: AudioContext | null = null;
@@ -143,6 +144,48 @@ export class Audio {
         break;
       case "spin":
         this.tone("sawtooth", 60, 240, 0.45, 0.05 * v);
+        break;
+      case "skitter":
+        // A crawler's nails on the ground.
+        for (let i = 0; i < 5; i++) this.hiss(3200 + Math.random() * 1500, 4, 0.03, 0.18 * v, "bandpass", i * (0.05 + Math.random() * 0.04));
+        break;
+      case "gurgle":
+        this.tone("sine", 140 * j, 90, 0.5, 0.08 * v);
+        for (let i = 0; i < 4; i++) this.tone("sine", 300 + Math.random() * 200, 200, 0.06, 0.05 * v, i * 0.09);
+        break;
+      case "spit":
+        this.hiss(900 * j, 3, 0.2, 0.3 * v, "bandpass", 0, 2400);
+        this.tone("sine", 260, 120, 0.12, 0.08 * v);
+        break;
+      case "splat":
+        this.hiss(700, 1.5, 0.3, 0.35 * v, "lowpass");
+        this.hiss(2600, 2, 0.5, 0.12 * v, "bandpass", 0.05, 1200);
+        break;
+      case "bloat":
+        this.tone("sawtooth", 55 * j, 45, 1.1, 0.06 * v);
+        this.tone("sine", 110 * j, 80, 0.9, 0.05 * v, 0.1);
+        break;
+      case "pop":
+        this.hiss(400, 1, 0.5, 0.6 * v, "lowpass");
+        this.tone("sine", 90, 35, 0.35, 0.3 * v);
+        this.hiss(1800, 1, 1.2, 0.15 * v, "bandpass", 0.1, 600);
+        break;
+      case "bellow":
+        this.tone("sawtooth", 62 * j, 48, 1.2, 0.1 * v);
+        this.tone("square", 93 * j, 70, 1.0, 0.04 * v);
+        this.hiss(260, 3, 1.0, 0.12 * v, "lowpass");
+        break;
+      case "scream": {
+        // A thin, rising shriek with a ragged edge.
+        const f = 900 * j;
+        this.tone("sawtooth", f, f * 1.6, 0.9, 0.05 * v);
+        this.tone("square", f * 1.5, f * 2.1, 0.8, 0.025 * v, 0.05);
+        this.hiss(2800, 3, 0.9, 0.18 * v, "bandpass", 0, 4200);
+        break;
+      }
+      case "clank":
+        this.tone("square", 1250 * j, 1100, 0.05, 0.08 * v);
+        this.tone("triangle", 2400 * j, 2300, 0.18, 0.06 * v);
         break;
       case "rail":
         this.tone("sawtooth", 1800, 90, 0.6, 0.22 * v);

@@ -7,14 +7,14 @@
 // progress (kills, ash, best wave, victory) is kept in shared room state.
 
 import {
-  ATTACK_CD, ATTACK_WINDUP, BASE, Branch, BOUND_R, CAMP_R, GATES, NEST, STRAY_PAY, WALL_R, gateBuilt, gateDist, gateHp, setBase, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
+  ATTACK_CD, ATTACK_WINDUP, BASE, Branch, RAM_GATE, SCREAM_MUL, SCREAM_R, SPIT_RANGE, SPLASH_R, armoured, BOUND_R, CAMP_R, GATES, NEST, STRAY_PAY, WALL_R, gateBuilt, gateDist, gateHp, setBase, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
   PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES,
   UPGRADE_SLOTS, Up, WEAPONS, heavyMul, rallyS, scavengerMul, servoMul, unlocked, upgradeOf, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
   comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, obstaclesAt, pickKind, resolve, rollPower, sentryPos, waveBonus,
   waveSize, worthAt,
 } from "./data";
 import {
-  NOBODY, Phase, type RepairMsg, encodeAttack, encodeSurge, encodeBlast, encodeBought, encodeKill, encodeMortar, encodePicked, encodeSentry,
+  NOBODY, Phase, type RepairMsg, encodeAttack, encodeSpit, encodeSurge, encodeBlast, encodeBought, encodeKill, encodeMortar, encodePicked, encodeSentry,
   encodeSnap, encodeWin, encodeWipe, type BuyMsg, type SnapMsg,
 } from "./wire";
 
@@ -131,6 +131,9 @@ function blocker(x: number, z: number, dx: number, dz: number, dist: number, r: 
 // fine grid covers the camp, where the gaps are narrow, and a coarse one covers
 // the whole field inside the stones. Beyond it the obstacles are single trees
 // and rocks, and steering around them is enough.
+
+/** For crawlers: every barricade open. */
+const NO_GATES: boolean[] = GATES.map(() => false);
 
 /** Metres of walking a standing barricade is worth: the horde goes round to an open gap unless that is further. */
 const GATE_M = 16;
@@ -482,7 +485,7 @@ export class Director {
   hit(zid: number, damage: number, head: boolean, from: number, weapon: number): void {
     const z = this.zombie(zid);
     if (!z || z.hp <= 0 || !(damage > 0)) return;
-    z.hp -= damage;
+    z.hp -= armoured(z.kind, damage, head);
     if (z.hp <= 0) this.kill(z, from, head, weapon);
   }
 
@@ -668,6 +671,7 @@ export class Director {
     }
 
     this.move(now, dt, alive);
+    this.landSpits(now, alive);
 
     for (let i = this.mortars.length - 1; i >= 0; i--) {
       const m = this.mortars[i];
@@ -700,18 +704,81 @@ export class Director {
   }
 
   /** The flow field toward a player on grid `g` (0 fine, 1 coarse), refreshed when it is old and they have moved. */
+  /** Acid in the air. */
+  private spits: { zid: number; x: number; z: number; t: number; gate: number; dmg: number }[] = [];
+
   /** Which barricades are standing, refreshed every tick. */
   private standingNow: boolean[] = GATES.map(() => false);
 
-  private field(g: 0 | 1, id: number, x: number, z: number, now: number): Int16Array {
+  /** Flow field toward (x, z), cached per goal. `slip` ignores the barricades (crawlers go under them). */
+  private field(g: 0 | 1, id: number, x: number, z: number, now: number, slip = false): Int16Array {
     const grid = g ? COARSE : FINE;
     const cache = this.fields[g];
-    let f = cache.get(id);
+    const key = slip ? -id - 1 : id;
+    let f = cache.get(key);
     if (!f || (now - f.at > 500 && Math.hypot(f.x - x, f.z - z) > grid.cell * 0.5)) {
-      f = { at: now, x, z, f: grid.field(x, z, this.standingNow) };
-      cache.set(id, f);
+      f = { at: now, x, z, f: grid.field(x, z, slip ? NO_GATES : this.standingNow) };
+      cache.set(key, f);
     }
     return f.f;
+  }
+
+  /** The standing barricade a ram goes for: the nearest one still between it and the fire, or -1. */
+  private ramGate(z: Zombie): number {
+    const r = Math.hypot(z.x, z.z);
+    let best = -1;
+    let bd = Infinity;
+    for (let i = 0; i < GATES.length; i++) {
+      if (!this.standingNow[i]) continue;
+      const g = GATES[i];
+      if (Math.hypot(g.x, g.z) > r - 0.5) continue;
+      const d = Math.hypot(g.x - z.x, g.z - z.z);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  /** A standing barricade within `range` of the zombie with (tx, tz) on its other side, or -1. */
+  private gateBetween(z: Zombie, tx: number, tz: number, range: number): number {
+    for (let i = 0; i < GATES.length; i++) {
+      if (!this.standingNow[i]) continue;
+      const g = GATES[i];
+      const at = gateDist(g, z.x, z.z);
+      if (at.d < range && gateDist(g, tx, tz).side !== at.side) return i;
+    }
+    return -1;
+  }
+
+  /** Lob acid from a spitter at (x, z), or at a barricade. */
+  private spit(z: Zombie, x: number, zz: number, gate: number, now: number): void {
+    const ms = 600 + Math.hypot(x - z.x, zz - z.z) * 45;
+    const dmg = Math.round(ZOMBIES[z.kind].damage * (1 + 0.1 * (this.wave - 1)));
+    this.spits.push({ zid: z.id, x, z: zz, t: now + ms, gate, dmg });
+    this.io.broadcast(encodeSpit({ zid: z.id, x0: z.x, z0: z.z, x1: x, z1: zz, ms }));
+    z.readyAt = now + 2600;
+    z.lastSwing = now;
+    z.yaw = Math.atan2(x - z.x, -(zz - z.z));
+  }
+
+  /** Acid lands: it burns whoever stands in the splash, or eats into the barricade. */
+  private landSpits(now: number, alive: Target[]): void {
+    if (!this.spits.length) return;
+    this.spits = this.spits.filter((s) => {
+      if (now < s.t) return true;
+      if (s.gate >= 0) {
+        if (this.standingNow[s.gate]) {
+          this.gates[s.gate] = Math.max(0, this.gates[s.gate] - (s.dmg * 1.5) / gateHp(this.upgrades[Up.Barricade], this.wave));
+        }
+        return false;
+      }
+      for (const t of alive) {
+        if (t.y < 2.5 && Math.hypot(t.x - s.x, t.z - s.z) < SPLASH_R) this.io.broadcast(encodeAttack({ zid: s.zid, target: t.id, damage: Math.min(255, s.dmg) }));
+      }
+      return false;
+    });
   }
 
   /** Push a zombie out of the standing barricades. */
@@ -838,7 +905,7 @@ export class Director {
     // Never dip into the zombies held back for the surge (it zeroes `surge` before spawning them).
     const pack = Math.min(this.toSpawn - this.surge, size ?? 2 + Math.floor(Math.random() * (2 + this.wave / 3)));
     for (let i = 0; i < pack; i++) {
-      const kind = pickKind(this.wave, this.spawnedThisWave++, Math.random());
+      const kind = pickKind(this.wave, this.spawnedThisWave++, Math.random(), Math.random());
       const def = ZOMBIES[kind];
       const r = SPAWN_R0 + Math.random() * (SPAWN_R1 - SPAWN_R0);
       const aa = a + (Math.random() - 0.5) * 0.25;
@@ -870,14 +937,26 @@ export class Director {
   private move(now: number, dt: number, alive: Target[]): void {
     const speedScale = Math.min(1.35, 1 + 0.02 * (this.wave - 1));
     const zs = this.zombies;
+    const screamers = zs.filter((z) => z.kind === ZKind.Screamer);
     for (const z of zs) {
       const def = ZOMBIES[z.kind];
-      // Chase the nearest living player, or wander to the camp.
+      const kind = z.kind;
+      // Chase the nearest living player, or wander to the camp. Rams go for the barricades instead.
       let tx = 0;
       let tz = 0;
       let best = Infinity;
       let target: Target | null = null;
-      if (!z.stray) {
+      let goal = 0;
+      const ram = kind === ZKind.Ram ? this.ramGate(z) : -1;
+      if (ram >= 0) {
+        const g = GATES[ram];
+        const side = gateDist(g, z.x, z.z).side;
+        tx = g.x + g.tz * side * (def.r + 0.4);
+        tz = g.z - g.tx * side * (def.r + 0.4);
+        best = Math.hypot(tx - z.x, tz - z.z);
+        goal = 100000 + ram;
+        z.target = 0;
+      } else if (!z.stray) {
         for (const t of alive) {
           const [px, pz] = this.reachPoint(t);
           const d = Math.hypot(px - z.x, pz - z.z);
@@ -891,7 +970,8 @@ export class Director {
       }
       if (target) {
         z.target = target.id;
-      } else {
+        goal = target.id;
+      } else if (ram < 0) {
         best = Math.hypot(z.x, z.z);
         z.target = 0;
         // Stragglers lose heart at the wall and sink back into the earth.
@@ -913,7 +993,8 @@ export class Director {
           if (z.gate >= 0) {
             if (this.standingNow[z.gate]) {
               const g = z.gate;
-              this.gates[g] = Math.max(0, this.gates[g] - dmg / gateHp(this.upgrades[Up.Barricade], this.wave));
+              const hit = dmg * (kind === ZKind.Ram ? RAM_GATE : 1);
+              this.gates[g] = Math.max(0, this.gates[g] - hit / gateHp(this.upgrades[Up.Barricade], this.wave));
             }
             z.gate = -1;
           } else if (target && best < reach * 1.35) {
@@ -927,23 +1008,55 @@ export class Director {
         z.yaw = Math.atan2(dx, -dz);
         continue;
       }
-      // Up against a barricade with the target beyond it: break it down.
-      if (!z.stray && now >= z.readyAt && this.attackGate(z, def.r, tx, tz, now)) continue;
-      if (best > (target ? reach * 0.8 : 3)) {
+      // A ram at its barricade batters it.
+      if (ram >= 0) {
+        const at = gateDist(GATES[ram], z.x, z.z);
+        if (at.d < def.r + 0.8) {
+          if (now >= z.readyAt) {
+            z.swingAt = now + ATTACK_WINDUP;
+            z.gate = ram;
+            z.yaw = Math.atan2(-at.side * GATES[ram].tz, at.side * GATES[ram].tx);
+          }
+          continue;
+        }
+      }
+      // Spitters stand off and lob acid: at a barricade in their way, or at the player.
+      if (kind === ZKind.Spitter && target) {
+        const g = this.gateBetween(z, tx, tz, 9);
+        if (g >= 0 || (best < SPIT_RANGE && best > 3)) {
+          if (now >= z.readyAt) this.spit(z, g >= 0 ? GATES[g].x : tx, g >= 0 ? GATES[g].z : tz, g, now);
+          continue;
+        }
+      }
+      // Screamers hang back once they are in sight of someone.
+      if (kind === ZKind.Screamer && target && best < 15) {
+        z.yaw = Math.atan2(dx, -dz);
+        continue;
+      }
+      // Up against a barricade with the target beyond it: break it down. Crawlers slip under.
+      if (!z.stray && kind !== ZKind.Crawler && ram < 0 && now >= z.readyAt && this.attackGate(z, def.r, tx, tz, now)) continue;
+      if (best > (target ? reach * 0.8 : ram >= 0 ? 0.2 : 3)) {
         // Lurch in fast from the fog, but walk once in the camp: a long stride
         // there would overshoot the flow field into a wall.
         const fine = FINE.covers(z.x, z.z, 1);
         const far = best > FAR_DIST && !fine && !z.stray ? FAR_SPEED : 1;
-        const sp = Math.min(fine ? FINE.cell * 0.6 : COARSE.cell * 0.6, def.speed * speedScale * far * dt);
+        let hurry = 1;
+        if (kind !== ZKind.Screamer) {
+          for (const s of screamers) {
+            if (Math.abs(s.x - z.x) < SCREAM_R && Math.abs(s.z - z.z) < SCREAM_R && Math.hypot(s.x - z.x, s.z - z.z) < SCREAM_R) hurry = SCREAM_MUL;
+          }
+        }
+        const sp = Math.min(fine ? FINE.cell * 0.6 : COARSE.cell * 0.6, def.speed * speedScale * far * hurry * dt);
         // Weave a little so packs spread out on the way in.
         const weave = Math.sin(now / 900 + z.wobble) * (best > 12 ? 0.45 : 0.1);
         let dirA = Math.atan2(dx, -dz) + weave;
         // Inside the stones, follow a flow field toward the target (the fine one
         // in the camp); beyond them, walk around the trees and rocks.
         let step: number | null = null;
-        if (target && best > 1.5) {
-          if (fine) step = FINE.step(this.field(0, target.id, tx, tz, now), z.x, z.z);
-          else if (COARSE.covers(z.x, z.z, 1.5)) step = COARSE.step(this.field(1, target.id, tx, tz, now), z.x, z.z);
+        const slip = kind === ZKind.Crawler;
+        if (goal && best > 1.5) {
+          if (fine) step = FINE.step(this.field(0, goal, tx, tz, now, slip), z.x, z.z);
+          else if (COARSE.covers(z.x, z.z, 1.5)) step = COARSE.step(this.field(1, goal, tx, tz, now, slip), z.x, z.z);
         }
         // The coarse field only knows the way to within a cell or two; close in,
         // walk straight at them unless something is in the way.
@@ -976,7 +1089,7 @@ export class Director {
     separate(this.zombies);
     for (const z of this.zombies) {
       resolve(z, ZOMBIES[z.kind].r);
-      this.offGates(z, ZOMBIES[z.kind].r);
+      if (z.kind !== ZKind.Crawler) this.offGates(z, ZOMBIES[z.kind].r);
     }
   }
 

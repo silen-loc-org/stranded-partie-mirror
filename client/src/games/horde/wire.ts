@@ -30,6 +30,7 @@ export const enum Msg {
   /** Someone wound the clock: start the next wave. */
   Next = 20,
   Repair = 21,
+  Spit = 22,
 }
 
 export const enum PFlag {
@@ -238,7 +239,8 @@ export type Decoded =
   | { type: Msg.Win; m: WinMsg }
   | { type: Msg.Surge; m: { n: number } }
   | { type: Msg.Next; m: NextMsg }
-  | { type: Msg.Repair; m: RepairMsg };
+  | { type: Msg.Repair; m: RepairMsg }
+  | { type: Msg.Spit; m: SpitMsg };
 
 const TAU = Math.PI * 2;
 const q16 = (v: number) => Math.max(-32767, Math.min(32767, Math.round(v * 40))) & 0xffff;
@@ -339,6 +341,20 @@ export function encodeWin(w: WinMsg): Uint8Array {
 export interface NextMsg {
   uid: string;
   name: string;
+}
+
+/** A spitter lobs acid from (x0, z0); it lands at (x1, z1) after `ms`. */
+export interface SpitMsg {
+  zid: number;
+  x0: number;
+  z0: number;
+  x1: number;
+  z1: number;
+  ms: number;
+}
+
+export function encodeSpit(m: SpitMsg): Uint8Array {
+  return new Writer(16).u8(Msg.Spit).u16(m.zid).u16(q16(m.x0)).u16(q16(m.z0)).u16(q16(m.x1)).u16(q16(m.z1)).u16(Math.min(65535, Math.round(m.ms))).bytes();
 }
 
 /** Someone is holding E at a barricade: sent to the host a few times a second. */
@@ -443,6 +459,8 @@ export function decode(data: Uint8Array): Decoded | null {
         return { type: Msg.Next, m: { uid: r.str(), name: r.str() } };
       case Msg.Repair:
         return { type: Msg.Repair, m: { gate: r.u8() } };
+      case Msg.Spit:
+        return { type: Msg.Spit, m: { zid: r.u16(), x0: s16(r.u16()), z0: s16(r.u16()), x1: s16(r.u16()), z1: s16(r.u16()), ms: r.u16() } };
     }
   } catch {
     // Malformed payload: ignore.

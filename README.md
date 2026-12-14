@@ -9,6 +9,8 @@ A tiny shell for real-time browser games with friends.
 - **Idea Board**: everyone pins short ideas to one big shared board in 3D, upvotes the ones they agree with, and can copy them out or download them with their votes as Markdown.
 - **Pale Horde**: a co-op incremental first-person shooter at dusk. Zombies walk out of the fog toward your camp, every kill pays into one money pool the whole team spends, and the room wins when it has put down one billion of them.
 
+Planned work is in [ROADMAP.md](ROADMAP.md).
+
 The web client is TypeScript with no runtime dependencies. It is bundled into one `index.html`, one JS file and one CSS file, and the server hosts them.
 
 ```

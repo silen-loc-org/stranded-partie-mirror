@@ -171,8 +171,20 @@ void main() {
   float ditch = (1.0 - smoothstep(1.0, 1.8, dz)) * inDitch;
   g = mix(g, vec3(0.2, 0.17, 0.15), ditch * 0.85);
   g = mix(g, vec3(0.55, 0.48, 0.6), (1.0 - smoothstep(0.15, 0.45, dz)) * inDitch * 0.6 * (0.7 + 0.3 * st2));
+  // Out on the field: pale patches of bare, dry earth, and puddles ringed with mud that catch the sky.
+  float open = 1.0 - camp;
+  float n3 = noise(p * 0.11 + 31.0) * 0.7 + noise(p * 0.37 + 5.0) * 0.3;
+  g = mix(g, vec3(0.52, 0.44, 0.32) * (0.88 + 0.16 * st2), smoothstep(0.68, 0.75, n3) * open * 0.65);
+  float n4 = noise(p * 0.07 + 91.0) * 0.75 + noise(p * 0.45 + 3.0) * 0.25;
+  float wet = smoothstep(0.81, 0.83, n4) * open;
+  g = mix(g, vec3(0.21, 0.17, 0.15), smoothstep(0.765, 0.81, n4) * open * 0.75);
   float d = max(uLightDir.y, 0.0);
   vec3 c = g * (vec3(0.42, 0.38, 0.52) + vec3(1.15, 0.82, 0.6) * d * 0.95) + g * points(vW, vec3(0.0, 1.0, 0.0)) * 1.3;
+  if (wet > 0.0) {
+    float fres = pow(1.0 - max(normalize(uCam - vW).y, 0.0), 3.0);
+    vec3 sky = mix(vec3(0.15, 0.13, 0.19), vec3(0.64, 0.53, 0.66), 0.3 + 0.7 * fres);
+    c = mix(c, sky * (0.92 + 0.12 * st2), wet * 0.92);
+  }
   o = vec4(applyFog(c, vW, 0.0), 1.0);
 }`;
 
@@ -1001,7 +1013,12 @@ export class View {
           g.box(at(rotateY(translate(clone(base), 0, 1.6, 0), -1.9), 0.35, 0, 0, 0.8, 0.22, 0.05), rgb("#7a5f42"));
           break;
         }
-        case "tuft": {
+        case "pebble": {
+          const c = pick(["#6e6873", "#5f5d68", "#7a7078", "#857a74"]);
+          g.add(blobTris(2, 5, rnd, 0.45), scale(translate(clone(base), 0, 0.02, 0), 1.2 * s, 0.55 * s, s), c);
+          break;
+        }
+                case "tuft": {
           const n = 3 + Math.floor(rnd() * 3);
           for (let k = 0; k < n; k++) {
             const c = pick(["#6b7344", "#a89a5c", "#8a5a3a", "#5d6a44", "#b0a46a"]);

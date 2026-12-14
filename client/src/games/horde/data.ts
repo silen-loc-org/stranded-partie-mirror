@@ -902,7 +902,7 @@ export interface Obstacle {
 
 export type PropKind =
   | "tree" | "rock" | "stone" | "lantern" | "sandbag" | "crate" | "tuft" | "post"
-  | "ruin" | "bank" | "tower" | "cart" | "sign" | "barrel" | "sacks" | "woodpile" | "bedroll";
+  | "ruin" | "bank" | "tower" | "cart" | "sign" | "barrel" | "sacks" | "woodpile" | "bedroll" | "pebble";
 
 export interface Prop {
   kind: PropKind;
@@ -1144,6 +1144,25 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     const z = Math.sin(a) * d;
     if (!offRoad(x, z, -0.5) || Math.abs(d - WALL_R + 1.5) < 2.6) continue;
     props.push({ kind: "tuft", x, z, rot: rnd() * Math.PI, s: 0.6 + rnd() * 0.9 });
+  }
+  // Ground detail, added last so everything above keeps its place: thicker grass round the
+  // camp out to the palisade, and stones scattered over the field, small enough to walk over.
+  for (let i = 0; i < 900; i++) {
+    const a = rnd() * Math.PI * 2;
+    const d = CAMP_R + 0.8 + rnd() * 22;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    if (!offRoad(x, z, -0.5) || Math.abs(d - WALL_R + 1.5) < 2.6 || !free(x, z, 0.2)) continue;
+    props.push({ kind: "tuft", x, z, rot: rnd() * Math.PI, s: 0.5 + rnd() * 0.8 });
+  }
+  for (let i = 0; i < 380; i++) {
+    const a = rnd() * Math.PI * 2;
+    const d = CAMP_R + 1 + rnd() ** 0.8 * 160;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    if (!free(x, z, 0.3)) continue;
+    const n = rnd() < 0.3 ? 3 : 1;
+    for (let k = 0; k < n; k++) props.push({ kind: "pebble", x: x + (k ? rnd() - 0.5 : 0), z: z + (k ? rnd() - 0.5 : 0), rot: rnd() * 6, s: 0.12 + rnd() * 0.22 });
   }
   return { props, obstacles };
 }

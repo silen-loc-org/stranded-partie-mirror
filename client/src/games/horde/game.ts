@@ -20,14 +20,14 @@ import {
   BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
   UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul, healDelay,
   hitSpheres, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
-  upgradeOf, worthAt,
-  type StationDef, type Weapon,
+  upgradeOf, worthAt, BASE, Branch, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
+  type Gate, type StationDef, type Weapon,
 } from "./data";
 import { Hud } from "./hud";
 import { Director, type Saved, type Target } from "./sim";
 import { View } from "./view";
 import {
-  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodeNext, encodePick,
+  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodeNext, encodePick, encodeRepair,
   encodeShot, encodeState, type BoughtMsg, type KillMsg, type PickedMsg, type PickupSnap, type SnapMsg, type StateMsg,
   type ZSnap,
 } from "./wire";
@@ -140,6 +140,8 @@ export interface World {
   won: boolean;
   buffs: [number, number, number];
   upgrades: number[];
+  /** Barricade health per gate, 0..1. */
+  gates: number[];
   pickups: PickupSnap[];
 }
 
@@ -183,7 +185,13 @@ export interface Spot {
   prompt(): { text: string; ok: boolean } | null;
   act(): void;
   station?: StationDef;
+  /** Keep acting while E is held (a few times a second). */
+  hold?: boolean;
 }
+
+const COMPASS = ["east", "south", "west", "north"];
+/** "north gap" for the sandbags, "north gate" for the palisade. */
+export const gateName = (g: Gate): string => `${COMPASS[g.id % 4]} ${g.outer ? "gate" : "gap"}`;
 
 export class Game {
   readonly ctx: GameContext;
@@ -196,7 +204,7 @@ export class Game {
   gun: Gun;
   world: World = {
     run: 0, phase: Phase.Break, wave: 0, phaseEnd: 0, pool: 0, left: 0, total: 0, ash: 0, won: false, buffs: [0, 0, 0],
-    upgrades: new Array(UPGRADE_SLOTS).fill(0), pickups: [],
+    upgrades: new Array(UPGRADE_SLOTS).fill(0), gates: GATES.map(() => 1), pickups: [],
   };
   /** Smoothed pool and kill count for the counters. */
   shownPool = 0;
@@ -269,7 +277,7 @@ export class Game {
       id: 0, owned: new Set([0]), ammo: WEAPONS.map((w) => w.mag), next: 0, reloadStart: 0, reloadEnd: 0, swapEnd: 0,
       spin: 0, kick: 0, flash: 0, latch: false, last: 0,
     };
-    this.spots = STATIONS.map((st) => this.stationSpot(st));
+    this.spots = [...STATIONS.map((st) => this.stationSpot(st)), ...GATES.map((g) => this.gateSpot(g)), ...this.nestSpots()];
     this.view = new View(this, ctx.root);
     this.hud = new Hud(this, ctx.root);
     this.spawnMe();
@@ -373,10 +381,10 @@ export class Game {
   }
 
   private targets(): Target[] {
-    const list: Target[] = [{ id: this.net.id, x: this.me.x, z: this.me.z, alive: this.me.alive, name: this.ctx.name }];
+    const list: Target[] = [{ id: this.net.id, x: this.me.x, z: this.me.z, y: this.me.y, alive: this.me.alive, name: this.ctx.name }];
     for (const s of this.survivors.values()) {
       if (!this.net.peers.has(s.id)) continue;
-      list.push({ id: s.id, x: s.x, z: s.z, alive: (s.flags & PFlag.Alive) !== 0, name: s.name });
+      list.push({ id: s.id, x: s.x, z: s.z, y: s.y, alive: (s.flags & PFlag.Alive) !== 0, name: s.name });
     }
     return list;
   }
@@ -423,6 +431,9 @@ export class Game {
       }
       case Msg.Buy:
         if (!replay && this.director) this.director.buy(msg.m, from);
+        break;
+      case Msg.Repair:
+        if (!replay && this.director) this.director.repair(msg.m);
         break;
       case Msg.Next:
         if (replay || !this.canWind) break;
@@ -608,7 +619,7 @@ export class Game {
   }
 
   /** Take in the world state (from a snapshot or our own director) and react to changes. */
-  private applyWorld(s: Omit<World, "upgrades"> & { upgrades: number[] }): void {
+  private applyWorld(s: World): void {
     const { run, phase, wave, phaseEnd, pool, left, upgrades } = s;
     const w = this.world;
     const first = w.run === 0;
@@ -643,10 +654,26 @@ export class Game {
     // A player who joins while everyone is down or between waves stands up.
     if (first && !this.me.alive && phase !== Phase.Wave) this.spawnMe();
     const vigorBefore = w.upgrades[Up.Vigor];
+    const gates = GATES.map((_, i) => s.gates[i] ?? 1);
+    if (!first) {
+      for (const g of GATES) {
+        if (!gateBuilt(g, w.upgrades)) continue;
+        const was = w.gates[g.id];
+        const name = gateName(g);
+        if (was > 0 && gates[g.id] <= 0) {
+          this.hud.feed(`<b class="hz-warn">The ${name} is broken</b> · hold E there to rebuild it`);
+          this.audio.play("boom", 0.5);
+          this.view.burstInk(g.x, g.z, 0.4);
+        } else if (was < 1 && gates[g.id] >= 1 && phase !== Phase.Over && run === w.run) {
+          this.hud.feed(`The ${name} is mended`);
+        }
+      }
+    }
     Object.assign(w, {
       run, phase, wave, phaseEnd, pool, left, total: s.total, ash: s.ash, won: s.won || w.won, buffs: [...s.buffs],
-      upgrades: Array.from({ length: UPGRADE_SLOTS }, (_, i) => upgrades[i] ?? 0), pickups: s.pickups,
+      upgrades: Array.from({ length: UPGRADE_SLOTS }, (_, i) => upgrades[i] ?? 0), gates, pickups: s.pickups,
     });
+    setBase(w.upgrades);
     if (upgrades[Up.Vigor] > vigorBefore && this.me.alive) this.me.hp = Math.min(this.maxHp, this.me.hp + 25 * (upgrades[Up.Vigor] - vigorBefore));
   }
 
@@ -666,6 +693,10 @@ export class Game {
     this.audio.play("till", 0.7);
     const up = upgradeOf(b.item);
     if (up) this.world.upgrades[up.slot] = Math.max(this.world.upgrades[up.slot], b.level);
+    if (up?.branch === Branch.Base) {
+      setBase(this.world.upgrades);
+      this.world.gates = GATES.map(() => 1);
+    }
     const mine = b.uid === this.ctx.uid;
     const what = up ? `${up.name} ${roman(b.level)}` : itemName(b.item);
     this.hud.feed(`<b style="color:${colorFor(b.uid)}">${mine ? "You" : esc(b.name)}</b> spent <span class="hz-cash">${money(b.cost)}</span> on <b>${esc(what)}</b>`);
@@ -709,6 +740,64 @@ export class Game {
     }
     return spot;
   }
+
+  /** A barricade: hold E to mend it, or to put it back up once broken. */
+  private gateSpot(g: Gate): Spot {
+    return {
+      name: `Barricade · ${gateName(g)}`, x: g.x, y: 1.9, z: g.z, reach: 2.4, hold: true,
+      prompt: () => {
+        if (!this.synced || !gateBuilt(g, this.world.upgrades)) return null;
+        const hp = this.world.gates[g.id] ?? 1;
+        if (hp >= 1) return null;
+        if (this.world.phase === Phase.Over) return { text: "The camp has fallen", ok: false };
+        return hp <= 0 ? { text: "Hold to rebuild the barricade", ok: true } : { text: `Hold to mend the barricade · ${Math.round(hp * 100)}%`, ok: true };
+      },
+      act: () => {
+        const msg = { gate: g.id };
+        if (this.director) this.director.repair(msg);
+        else this.net.send(encodeRepair(msg), { to: this.net.host });
+        this.repairAt = this.net.now();
+        this.view.dust(g.x + (Math.random() - 0.5) * g.half * g.tx * 2, 0.8, g.z + (Math.random() - 0.5) * g.half * g.tz * 2);
+        this.audio.play("reload", 0.35);
+      },
+    };
+  }
+
+  /** The sniper nest's ladder, at its foot and at the top. */
+  private nestSpots(): Spot[] {
+    const up = (x: number, z: number, y: number) => onNest(x, z, y);
+    const foot: Spot = {
+      name: "Sniper nest", x: NEST.foot[0], y: 2.4, z: NEST.foot[1], reach: 1.9,
+      prompt: () => {
+        if (!BASE.nest || up(this.me.x, this.me.z, this.me.y)) return null;
+        let n = 0;
+        for (const s of this.survivors.values()) if (this.net.peers.has(s.id) && up(s.x, s.z, s.y)) n++;
+        return n >= 2 ? { text: "The nest is full: it holds two", ok: false } : { text: "Climb up", ok: true };
+      },
+      act: () => {
+        const m = this.me;
+        [m.x, m.z] = NEST.top;
+        m.y = NEST.h;
+        m.vx = m.vz = m.vy = 0;
+        this.audio.play("swap", 0.6);
+      },
+    };
+    const top: Spot = {
+      name: "Ladder", x: NEST.top[0], y: NEST.h + 1.2, z: NEST.top[1], reach: 1.4,
+      prompt: () => (BASE.nest && up(this.me.x, this.me.z, this.me.y) ? { text: "Climb down", ok: true } : null),
+      act: () => {
+        const m = this.me;
+        [m.x, m.z] = NEST.foot;
+        m.y = 0;
+        m.vx = m.vz = m.vy = 0;
+        this.audio.play("swap", 0.6);
+      },
+    };
+    return [foot, top];
+  }
+
+  /** When E last mended a barricade. */
+  private repairAt = 0;
 
   /** Pick the spot E would use: the nearest one in reach, favouring the one you look at. */
   private updateFocus(): void {
@@ -916,11 +1005,6 @@ export class Game {
     }
     m.vy -= GRAVITY * dt;
     m.y += m.vy * dt;
-    if (m.y <= 0) {
-      m.y = 0;
-      m.vy = 0;
-      m.grounded = true;
-    }
     // Zombies are solid.
     for (const z of this.zviews.values()) {
       if (z.dying) continue;
@@ -934,12 +1018,23 @@ export class Game {
         m.z = z.z + (dz / d) * r;
       }
     }
-    resolve(m, PLAYER_R);
+    resolve(m, PLAYER_R, m.y);
     const d = Math.hypot(m.x, m.z);
     if (d > BOUND_R) {
       m.x *= BOUND_R / d;
       m.z *= BOUND_R / d;
     }
+    // The ground, the firing steps or the nest's floor. Walking down a slope keeps your feet on it.
+    keepOnNest(m, PLAYER_R);
+    const floor = floorAt(m.x, m.z, m.y);
+    if (m.y <= floor) {
+      m.y = floor;
+      m.vy = 0;
+      m.grounded = true;
+    } else if (m.grounded && m.vy <= 0 && m.y - floor < 0.45) {
+      m.y = floor;
+      m.vy = 0;
+    } else m.grounded = false;
     m.speed = Math.hypot(m.vx, m.vz);
     if (m.grounded) m.bob += m.speed * dt * 1.35;
     const mend = this.world.upgrades[Up.Mending];
@@ -1281,7 +1376,7 @@ export class Game {
     this.pruneZombies(live, now);
     this.applyWorld({
       run: d.run, phase: d.phase, wave: d.wave, phaseEnd: d.phaseEnd, pool: d.pool, left: d.toSpawn + d.zombies.length,
-      total: d.total, ash: d.ash, won: d.won, buffs: d.buffs, upgrades: d.upgrades, pickups: d.pickups,
+      total: d.total, ash: d.ash, won: d.won, buffs: d.buffs, upgrades: d.upgrades, gates: d.gates, pickups: d.pickups,
     });
   }
 
@@ -1402,6 +1497,7 @@ export class Game {
     perf.mark(this.director ? "horde" : "interp");
     this.updateMe(dt, now);
     this.updateFocus();
+    if (this.focus?.hold && this.keys.has("KeyE") && !this.typing && now - this.repairAt > 320 && this.focus.prompt()?.ok) this.focus.act();
     this.updateSurvivors(now, dt);
     this.updateGrenades(dt, now);
     this.updateShells(now);

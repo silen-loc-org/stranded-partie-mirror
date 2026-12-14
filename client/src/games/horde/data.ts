@@ -16,6 +16,8 @@ export const SPAWN_R0 = 150;
 export const SPAWN_R1 = 175;
 /** Radius of the camp's ring of sandbags. The horde never climbs out of the ground inside it. */
 export const CAMP_R = 12;
+/** Radius of the palisade, the base's outer wall, once the team builds it. */
+export const WALL_R = 22;
 /** Fog density: how fast the field fades into the mauve haze. */
 export const FOG = 0.0105;
 export const START_POOL = 500;
@@ -300,6 +302,10 @@ export const enum Item {
   Rally = 42,
   HeavySentry = 43,
   Servos = 44,
+  Barricade = 45,
+  Palisade = 46,
+  Steps = 47,
+  Nest = 48,
 }
 
 export const enum Up {
@@ -318,15 +324,20 @@ export const enum Up {
   Rally = 12,
   HeavySentry = 13,
   Servos = 14,
+  Barricade = 15,
+  Palisade = 16,
+  Steps = 17,
+  Nest = 18,
 }
 
-export const UPGRADE_SLOTS = 15;
+export const UPGRADE_SLOTS = 19;
 
 export const enum Branch {
   Weapons = 0,
   Economy = 1,
   Survival = 2,
   Machines = 3,
+  Base = 4,
 }
 
 export const BRANCHES: { name: string; color: string; blurb: string }[] = [
@@ -334,6 +345,7 @@ export const BRANCHES: { name: string; color: string; blurb: string }[] = [
   { name: "Economy", color: "#ffd36b", blurb: "Money and the billion" },
   { name: "Survival", color: "#9fe07a", blurb: "Staying on your feet" },
   { name: "Machines", color: "#7ecbff", blurb: "Things that fight for you" },
+  { name: "Base", color: "#d9a877", blurb: "Walls, gates and a nest" },
 ];
 
 export interface Upgrade {
@@ -439,6 +451,27 @@ export const UPGRADES: Upgrade[] = [
     name: "Rapid servos", glyph: "⟳", blurb: "Sentries turn and fire faster.", max: 5,
     price: (l) => r50(3000 * 4.5 ** l), effect: (l) => `${pct(1 / servoMul(l) - 1)} faster`,
   },
+  // Base: barricades in the gaps, then a palisade round the camp, and what stands behind it.
+  {
+    id: Item.Barricade, slot: Up.Barricade, branch: Branch.Base, parents: [], at: [0.5, 0],
+    name: "Barricades", glyph: "▤", blurb: "Plank barricades block the gaps. The horde has to break them to get in; hold E at one to mend it.", max: 5,
+    price: (l) => r50(900 * 3.2 ** l), effect: (l) => (l ? `${fmt(gateHp(l, 1))} hp each` : "open gaps"),
+  },
+  {
+    id: Item.Palisade, slot: Up.Palisade, branch: Branch.Base, parents: [Up.Barricade], at: [0.5, 1],
+    name: "Palisade", glyph: "⛫", blurb: `A wall of stakes ${WALL_R} m out, with a barricaded gate on each road. Nothing climbs out of the ground inside it, and the stakes stop bullets.`, max: 1,
+    price: () => 24000, effect: (l) => (l ? "the camp is walled in" : "no outer wall"),
+  },
+  {
+    id: Item.Steps, slot: Up.Steps, branch: Branch.Base, parents: [Up.Palisade], at: [0, 2],
+    name: "Firing steps", glyph: "≡", blurb: "An earth bank inside the palisade, high enough to shoot over the stakes.", max: 1,
+    price: () => 30000, effect: (l) => (l ? "steps behind the wall" : "no steps"),
+  },
+  {
+    id: Item.Nest, slot: Up.Nest, branch: Branch.Base, parents: [Up.Palisade], at: [1, 2],
+    name: "Sniper nest", glyph: "⌂", blurb: "A platform for two, high over the wall. Stragglers walk in between waves and pay a little each.", max: 1,
+    price: () => 45000, effect: (l) => (l ? "the nest stands" : "no nest"),
+  },
 ];
 
 /** The upgrade bought as `item`, if it is one. */
@@ -479,6 +512,11 @@ export const mendMul = (lv: number) => 1 + 0.25 * lv;
 export const rallyS = (lv: number) => (lv ? 40 - 6 * lv : 0);
 export const heavyMul = (lv: number) => 1.5 ** lv;
 export const servoMul = (lv: number) => 0.86 ** lv;
+/** Hit points of a barricade at Barricades level `lv` during wave `wave`: tougher each level, and growing with the horde's swings. */
+export const gateHp = (lv: number, wave: number) => Math.round(500 * 1.7 ** Math.max(0, lv - 1) * (1 + 0.1 * Math.max(0, wave - 1)));
+/** Share of the usual pay for a straggler put down between waves. */
+export const STRAY_PAY = 0.25;
+
 export const CHAIN_RANGE = 7;
 export const SENTRY_MS = 380;
 export const SENTRY_RANGE = 55;
@@ -791,7 +829,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     const d = CAMP_R + 7 + rnd() ** 0.8 * 175;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (!free(x, z, 3) || !offRoad(x, z, 2)) continue;
+    if (!free(x, z, 3) || !offRoad(x, z, 2) || d < WALL_R + 4) continue;
     const s = 0.8 + rnd() * 0.8;
     const tree = rnd() < 0.55;
     props.push({ kind: tree ? "tree" : "rock", x, z, rot: rnd() * Math.PI * 2, s });
@@ -803,7 +841,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     const d = CAMP_R + 4 + rnd() * 55;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (!free(x, z, 0.6) || !offRoad(x, z, 0.5)) continue;
+    if (!free(x, z, 0.6) || !offRoad(x, z, 0.5) || d < WALL_R + 4) continue;
     props.push({ kind: "post", x, z, rot: rnd() * 0.6 - 0.3, s: 0.8 + rnd() * 0.5 });
     obstacles.push({ x, z, r: 0.18, h: 1.4 });
   }
@@ -812,7 +850,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     const d = 3 + rnd() ** 0.7 * 180;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (!offRoad(x, z, -0.5)) continue;
+    if (!offRoad(x, z, -0.5) || Math.abs(d - WALL_R + 1.5) < 2.6) continue;
     props.push({ kind: "tuft", x, z, rot: rnd() * Math.PI, s: 0.6 + rnd() * 0.9 });
   }
   return { props, obstacles };
@@ -826,9 +864,9 @@ const GRID_CELL = 4;
 const GRID_R = 200;
 const GRID_N = (GRID_R * 2) / GRID_CELL;
 const GRID_PAD = 1.2;
-const GRID: Obstacle[][] = (() => {
+function buildGrid(list: Obstacle[]): Obstacle[][] {
   const g: Obstacle[][] = Array.from({ length: GRID_N * GRID_N }, () => []);
-  for (const o of MAP.obstacles) {
+  for (const o of list) {
     const r = o.r + GRID_PAD;
     const i0 = Math.max(0, Math.floor((o.x - r + GRID_R) / GRID_CELL));
     const i1 = Math.min(GRID_N - 1, Math.floor((o.x + r + GRID_R) / GRID_CELL));
@@ -837,7 +875,10 @@ const GRID: Obstacle[][] = (() => {
     for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) g[j * GRID_N + i].push(o);
   }
   return g;
-})();
+}
+let GRID = buildGrid(MAP.obstacles);
+/** Every obstacle on the field: the map's and whatever the team has built. */
+let ALL: Obstacle[] = MAP.obstacles;
 const NONE: Obstacle[] = [];
 
 /** Obstacles that may touch a circle of radius up to GRID_PAD at (x, z). */
@@ -848,9 +889,10 @@ export function obstaclesAt(x: number, z: number): Obstacle[] {
   return GRID[j * GRID_N + i];
 }
 
-/** Push a circle out of the obstacles. */
-export function resolve(p: { x: number; z: number }, r: number): void {
+/** Push a circle out of the obstacles. Something standing at height `y` clears the ones lower than that. */
+export function resolve(p: { x: number; z: number }, r: number, y = 0): void {
   for (const o of obstaclesAt(p.x, p.z)) {
+    if (y >= o.h) continue;
     const dx = p.x - o.x;
     const dz = p.z - o.z;
     const min = o.r + r;
@@ -877,7 +919,7 @@ export function rayObstacles(ox: number, oy: number, oz: number, dx: number, dy:
   if (a < 1e-8) return best;
   // Cheap reject: obstacles behind the shooter or further than the ray reaches.
   const reach = max + 2;
-  for (const o of MAP.obstacles) {
+  for (const o of ALL) {
     const fx = ox - o.x;
     const fz = oz - o.z;
     if (Math.abs(fx) > reach || Math.abs(fz) > reach) continue;
@@ -898,6 +940,170 @@ export function rayObstacles(ox: number, oy: number, oz: number, dx: number, dy:
     if (t < best) best = t;
   }
   return best;
+}
+
+// ---- the base ----------------------------------------------------------------------------
+//
+// What the team builds from the Base branch. Barricades fill the four gaps in
+// the sandbags and, once there is a palisade, its four gates. The horde breaks
+// them (the host keeps their hit points); players climb over them. The
+// palisade, the firing steps and the sniper nest are fixed obstacles and floors
+// that appear when bought: `setBase` adds them to the obstacle grid.
+
+export interface Gate {
+  id: number;
+  x: number;
+  z: number;
+  /** Unit vector along the barricade. */
+  tx: number;
+  tz: number;
+  /** Half its length. */
+  half: number;
+  /** In the palisade (true) or in the sandbags. */
+  outer: boolean;
+}
+
+/** Height of the firing steps' walkway. */
+export const STEP_H = 1.35;
+/** The firing steps run from this far inside the palisade (foot of the ramp) up to it. */
+const STEP_IN = 3.6;
+const STEP_TOP = 2.2;
+/** How tall the palisade's stakes are. */
+export const STAKE_H = 2.2;
+
+export const GATES: Gate[] = (() => {
+  const gates: Gate[] = [];
+  for (const outer of [false, true]) {
+    for (let k = 0; k < 4; k++) {
+      const R = outer ? WALL_R : CAMP_R;
+      let a = (k * Math.PI) / 2;
+      // The south gate of the palisade sits on the road.
+      if (outer && k === 1) a = Math.atan2(R, roadX(R));
+      gates.push({ id: gates.length, x: Math.cos(a) * R, z: Math.sin(a) * R, tx: -Math.sin(a), tz: Math.cos(a), half: outer ? 2.2 : 2.0, outer });
+    }
+  }
+  return gates;
+})();
+
+/** The sniper nest: a platform on four legs, its ladder facing the fire. */
+export const NEST = (() => {
+  const a = (-3 * Math.PI) / 4;
+  const x = Math.cos(a) * 16.5;
+  const z = Math.sin(a) * 16.5;
+  const rot = Math.atan2(-x, -z);
+  const h = 4.6;
+  const half = 1.4;
+  /** A point in the nest's own frame (+z toward the fire). */
+  const local = (lx: number, lz: number): [number, number] => [x + lx * Math.cos(rot) + lz * Math.sin(rot), z - lx * Math.sin(rot) + lz * Math.cos(rot)];
+  return { x, z, rot, h, half, local, foot: local(0, half + 1.0), top: local(0, half - 0.5) };
+})();
+
+/** Is (x, z) on the nest's platform (within `pad` of its edge)? */
+function overNest(x: number, z: number, pad: number): boolean {
+  const dx = x - NEST.x;
+  const dz = z - NEST.z;
+  const c = Math.cos(NEST.rot);
+  const sn = Math.sin(NEST.rot);
+  const lx = dx * c - dz * sn;
+  const lz = dx * sn + dz * c;
+  return Math.abs(lx) < NEST.half + pad && Math.abs(lz) < NEST.half + pad;
+}
+
+/** The palisade's stakes, with gaps for the four gates. */
+export const STAKES: Obstacle[] = (() => {
+  const list: Obstacle[] = [];
+  const outer = GATES.filter((g) => g.outer);
+  const step = 0.55 / WALL_R;
+  for (let a = 0; a < Math.PI * 2; a += step) {
+    const x = Math.cos(a) * WALL_R;
+    const z = Math.sin(a) * WALL_R;
+    const lane = Math.min(...outer.map((g) => Math.hypot(x - g.x, z - g.z)));
+    if (lane < outer[0].half) continue;
+    list.push({ x, z, r: lane < outer[0].half + 0.6 ? 0.42 : 0.3, h: lane < outer[0].half + 0.6 ? STAKE_H + 0.6 : STAKE_H });
+  }
+  return list;
+})();
+
+const NEST_LEGS: Obstacle[] = [-1, 1].flatMap((sx) => [-1, 1].map((sz) => {
+  const [x, z] = NEST.local(sx * (NEST.half - 0.2), sz * (NEST.half - 0.2));
+  return { x, z, r: 0.22, h: NEST.h };
+}));
+
+/** What the team has built, as `setBase` last saw it. */
+export const BASE = { barricades: 0, palisade: false, steps: false, nest: false };
+
+/** Bring the obstacle grid in line with the room's upgrades. Returns whether anything changed. */
+export function setBase(levels: readonly number[]): boolean {
+  const palisade = (levels[Up.Palisade] ?? 0) > 0;
+  const steps = palisade && (levels[Up.Steps] ?? 0) > 0;
+  const nest = (levels[Up.Nest] ?? 0) > 0;
+  const barricades = levels[Up.Barricade] ?? 0;
+  const walls = palisade !== BASE.palisade || nest !== BASE.nest;
+  const changed = walls || steps !== BASE.steps || barricades !== BASE.barricades;
+  Object.assign(BASE, { barricades, palisade, steps, nest });
+  if (walls) {
+    ALL = [...MAP.obstacles, ...(palisade ? STAKES : []), ...(nest ? NEST_LEGS : [])];
+    GRID = buildGrid(ALL);
+  }
+  return changed;
+}
+
+/** Whether a gate's barricade has been built (it may still be broken). */
+export const gateBuilt = (g: Gate, levels: readonly number[]): boolean =>
+  (levels[Up.Barricade] ?? 0) > 0 && (!g.outer || (levels[Up.Palisade] ?? 0) > 0);
+
+/** Distance from (x, z) to a gate's barricade, and which side of it the point is on (+1 outside, -1 inside). */
+export function gateDist(g: Gate, x: number, z: number): { d: number; side: number; along: number } {
+  const dx = x - g.x;
+  const dz = z - g.z;
+  const along = dx * g.tx + dz * g.tz;
+  const across = dx * g.tz - dz * g.tx;
+  const t = Math.max(-g.half, Math.min(g.half, along));
+  const ex = dx - g.tx * t;
+  const ez = dz - g.tz * t;
+  // The normal (tz, -tx) points away from the camp's middle.
+  return { d: Math.hypot(ex, ez), side: across >= 0 ? 1 : -1, along };
+}
+
+/** Is (x, z) in the lane through one of the palisade's gates? */
+function inGateLane(x: number, z: number): boolean {
+  for (let k = 4; k < 8; k++) {
+    const g = GATES[k];
+    const dx = x - g.x;
+    const dz = z - g.z;
+    if (Math.abs(dx * g.tx + dz * g.tz) < g.half + 0.5 && Math.abs(dx * g.tz - dz * g.tx) < STEP_IN + 0.5) return true;
+  }
+  return false;
+}
+
+/** Height of the ground under (x, z) for someone at height `y`: the firing steps, the nest's floor, or 0. */
+export function floorAt(x: number, z: number, y: number): number {
+  let f = 0;
+  if (BASE.steps) {
+    const r = Math.hypot(x, z);
+    if (r > WALL_R - STEP_IN && r < WALL_R + 0.5 && !inGateLane(x, z)) {
+      f = STEP_H * Math.min(1, (r - (WALL_R - STEP_IN)) / (STEP_IN - STEP_TOP));
+    }
+  }
+  if (BASE.nest && y >= NEST.h - 0.45 && overNest(x, z, 0)) f = NEST.h;
+  return f;
+}
+
+/** Is someone at (x, z), feet at `y`, up on the nest? */
+export const onNest = (x: number, z: number, y: number): boolean => BASE.nest && y >= NEST.h - 0.45 && overNest(x, z, 0.1);
+
+/** Keep someone on the nest's platform inside its railing. Returns whether they are up there. */
+export function keepOnNest(p: { x: number; z: number; y: number }, r: number): boolean {
+  if (!BASE.nest || p.y < NEST.h - 0.45 || !overNest(p.x, p.z, 0.6)) return false;
+  const c = Math.cos(NEST.rot);
+  const sn = Math.sin(NEST.rot);
+  const dx = p.x - NEST.x;
+  const dz = p.z - NEST.z;
+  const e = NEST.half - r;
+  const lx = Math.max(-e, Math.min(e, dx * c - dz * sn));
+  const lz = Math.max(-e, Math.min(e, dx * sn + dz * c));
+  [p.x, p.z] = NEST.local(lx, lz);
+  return true;
 }
 
 export function colorFor(uid: string): string {

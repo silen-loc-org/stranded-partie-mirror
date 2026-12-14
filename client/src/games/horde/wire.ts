@@ -29,6 +29,7 @@ export const enum Msg {
   Surge = 19,
   /** Someone wound the clock: start the next wave. */
   Next = 20,
+  Repair = 21,
 }
 
 export const enum PFlag {
@@ -118,6 +119,8 @@ export interface SnapMsg {
   /** Power-up end times: double cash, frenzy, insta-kill. */
   buffs: [number, number, number];
   upgrades: number[];
+  /** Barricade health per gate, 0..1. */
+  gates: number[];
   pickups: PickupSnap[];
   zombies: ZSnap[];
 }
@@ -234,7 +237,8 @@ export type Decoded =
   | { type: Msg.Picked; m: PickedMsg }
   | { type: Msg.Win; m: WinMsg }
   | { type: Msg.Surge; m: { n: number } }
-  | { type: Msg.Next; m: NextMsg };
+  | { type: Msg.Next; m: NextMsg }
+  | { type: Msg.Repair; m: RepairMsg };
 
 const TAU = Math.PI * 2;
 const q16 = (v: number) => Math.max(-32767, Math.min(32767, Math.round(v * 40))) & 0xffff;
@@ -256,11 +260,14 @@ export function encodeHit(h: HitMsg): Uint8Array {
 }
 
 export function encodeSnap(s: SnapMsg): Uint8Array {
-  const w = new Writer(96 + s.zombies.length * 10 + s.pickups.length * 7)
+  const w = new Writer(128 + s.zombies.length * 10 + s.pickups.length * 7)
     .u8(Msg.Snap).f64(s.t).u16(s.run).u8(s.phase).u16(s.wave).f64(s.phaseEnd).f64(Math.max(0, s.pool)).u16(s.left)
     .f64(s.total).u16(s.ash).u8(s.won ? 1 : 0).f64(s.buffs[0]).f64(s.buffs[1]).f64(s.buffs[2])
     .u8(s.upgrades.length);
   s.upgrades.forEach((u) => w.u8(u));
+  w.u8(s.gates.length);
+  // A barricade with any health left never rounds down to broken.
+  s.gates.forEach((g) => w.u8(g <= 0 ? 0 : Math.max(1, Math.round(Math.min(1, g) * 255))));
   w.u8(s.pickups.length);
   for (const p of s.pickups) w.u16(p.id).u8(p.kind).u16(q16(p.x)).u16(q16(p.z));
   w.u16(s.zombies.length);
@@ -334,6 +341,15 @@ export interface NextMsg {
   name: string;
 }
 
+/** Someone is holding E at a barricade: sent to the host a few times a second. */
+export interface RepairMsg {
+  gate: number;
+}
+
+export function encodeRepair(m: RepairMsg): Uint8Array {
+  return new Writer(2).u8(Msg.Repair).u8(m.gate).bytes();
+}
+
 export function encodeNext(n: NextMsg): Uint8Array {
   return new Writer(48).u8(Msg.Next).str(n.uid).str(n.name).bytes();
 }
@@ -372,6 +388,8 @@ export function decode(data: Uint8Array): Decoded | null {
         const buffs: [number, number, number] = [r.f64(), r.f64(), r.f64()];
         const nu = r.u8();
         const upgrades = Array.from({ length: nu }, () => r.u8());
+        const ng = r.u8();
+        const gates = Array.from({ length: ng }, () => r.u8() / 255);
         const np = r.u8();
         const pickups = Array.from({ length: np }, () => ({ id: r.u16(), kind: r.u8(), x: s16(r.u16()), z: s16(r.u16()) }));
         const n = r.u16();
@@ -386,7 +404,7 @@ export function decode(data: Uint8Array): Decoded | null {
           const attacking = (r.u8() & 1) === 1;
           zombies.push({ id, kind, x, z, yaw, hp, attacking });
         }
-        return { type: Msg.Snap, m: { t, run, phase, wave, phaseEnd, pool, left, total, ash, won, buffs, upgrades, pickups, zombies } };
+        return { type: Msg.Snap, m: { t, run, phase, wave, phaseEnd, pool, left, total, ash, won, buffs, upgrades, gates, pickups, zombies } };
       }
       case Msg.Kill:
         return { type: Msg.Kill, m: { zid: r.u16(), killer: r.u16(), reward: r.f64(), worth: r.f64(), head: r.u8() === 1, weapon: r.u8(), combo: r.u16(), x: r.f32(), z: r.f32() } };
@@ -423,6 +441,8 @@ export function decode(data: Uint8Array): Decoded | null {
         return { type: Msg.Surge, m: { n: r.u16() } };
       case Msg.Next:
         return { type: Msg.Next, m: { uid: r.str(), name: r.str() } };
+      case Msg.Repair:
+        return { type: Msg.Repair, m: { gate: r.u8() } };
     }
   } catch {
     // Malformed payload: ignore.

@@ -3127,13 +3127,13 @@ body[data-view="game"] .toast.show {
 
 /* Pale Horde: the upgrade tree at the bench. */
 .hz-shop-card.wide {
-  width: min(1200px, 100%);
+  width: min(1240px, 100%);
 }
 
 .hz-tree {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(205px, 1fr));
+  gap: 8px;
 }
 
 .hz-branch {
@@ -3331,4 +3331,8 @@ body[data-view="game"] .toast.show {
     transform: none;
     font-size: 9px;
   }
+}
+
+.hz-warn {
+  color: #ff8a6a;
 }

@@ -8,24 +8,9 @@ Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for ever
 
 Suggested order:
 
-1. [Base building](#base-building)
-2. [More zombie types](#more-zombie-types)
-3. [Roles](#roles)
-4. [More detail](#more-detail)
-
-### Base building
-
-Turn the camp into a base the team builds up between waves.
-
-- [ ] **Barriers**: cheap obstacles on build plots. Zombies attack and break them. They can be repaired (hold E) and rebuilt.
-- [ ] **Walls with entry points**: walls can't be broken. Only the gates or entry points in them can, so the horde funnels to known spots.
-- [ ] Zombie AI: path to the nearest breakable point when the way is blocked, attack it, then walk through once it is down. Feed this into the flow field.
-- [ ] **Firing steps**: an upgrade that adds a walkway behind a wall, so players can stand on it and shoot over the top.
-- [ ] **Sniper nest**: a raised platform with room for two players. From it they can hit far-off zombies, also between waves, when a few stragglers keep walking in. Kills between waves pay a little money (well below wave income, so it isn't a farm).
-- [ ] **Bigger base**: upgrades that move the wall ring further out and add build plots.
-- [ ] Health bars or damage states for barriers and gates, visible to everyone.
-- [ ] Decide what survives a fallen stand: probably the unlocked upgrades stay but damaged barriers reset to full.
-- [ ] A **Base** branch in the upgrade tree (`UPGRADES` and `BRANCHES` in `data.ts`) for the pieces above: barriers, walls, gates, firing steps, sniper nest and a bigger base. The sniper nest payout can go in the Economy branch.
+1. [More zombie types](#more-zombie-types)
+2. [Roles](#roles)
+3. [More detail](#more-detail)
 
 ### More zombie types
 

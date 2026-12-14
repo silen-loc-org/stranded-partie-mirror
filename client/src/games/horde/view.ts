@@ -14,8 +14,8 @@ import {
   type Mat4, type Program, type Vec3,
 } from "../arcana3d/gl";
 import {
-  BOUND_R, CAMP_R, DITCH, EYE, FOG, Kind, LANTERNS, MAP, POWERS, ROAD_W, RUINS, STATIONS, Station, TOWER, Up, WEAPONS, ZOMBIES,
-  mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
+  BASE, BOUND_R, CAMP_R, DITCH, EYE, FOG, GATES, Kind, LANTERNS, MAP, NEST, POWERS, ROAD_W, RUINS, STAKES, STATIONS, STEP_H, Station,
+  TOWER, Up, WALL_R, WEAPONS, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
@@ -549,6 +549,8 @@ export class View {
   private post: Program;
   private staticVao: WebGLVertexArrayObject;
   private staticCount: number;
+  /** The base's pieces, each drawn once the team has built it: palisade, firing steps, nest. */
+  private baseMeshes: { vao: WebGLVertexArrayObject; count: number; built: () => boolean }[] = [];
   private boxVao: WebGLVertexArrayObject;
   private instBuf: WebGLBuffer;
   private inst = new Float32Array(MAX_INST * INST_FLOATS);
@@ -650,6 +652,26 @@ export class View {
     gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
     gl.enableVertexAttribArray(7);
     gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 40, 24);
+
+    const upload = (geo: Geo): { vao: WebGLVertexArrayObject; count: number } => {
+      const data = new Float32Array(geo.data);
+      const vao = gl.createVertexArray()!;
+      gl.bindVertexArray(vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
+      gl.enableVertexAttribArray(7);
+      gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 40, 24);
+      return { vao, count: data.length / 10 };
+    };
+    this.baseMeshes = [
+      { ...upload(this.buildPalisade()), built: () => BASE.palisade },
+      { ...upload(this.buildSteps()), built: () => BASE.steps },
+      { ...upload(this.buildNest()), built: () => BASE.nest },
+    ];
 
     // One unit box, instanced for every moving body part.
     const boxGeo = new Geo();
@@ -950,6 +972,113 @@ export class View {
       else if (st.id === Station.Supply) this.buildSupply(g, m);
       else this.buildClockTower(g, m);
     }
+  }
+
+  /** The palisade: sharpened stakes with rails behind, and a frame over each gate. */
+  private buildPalisade(): Geo {
+    const g = new Geo();
+    const rnd = mulberry32(17);
+    const woods = ["#6e5034", "#7d5b3b", "#5e4430", "#846244"].map(rgb);
+    for (const o of STAKES) {
+      const c = woods[Math.floor(rnd() * woods.length)];
+      const r = o.r * 0.62;
+      const m = rotateY(translate(identity(), o.x, 0, o.z), rnd() * 6);
+      g.add(frustumTris(5, 1), scale(clone(m), r, o.h - 0.3, r), c, 0, [0, 0.5, 0]);
+      g.add(frustumTris(5, 0), scale(translate(clone(m), 0, o.h - 0.3, 0), r, 0.42, r), shade(c, 1.15), 0, [0, 0.3, 0]);
+    }
+    // Two rails on the inside, lashing the stakes together.
+    const seg = 64;
+    for (let k = 0; k < seg; k++) {
+      const a0 = (k / seg) * Math.PI * 2;
+      const a1 = ((k + 1) / seg) * Math.PI * 2;
+      const am = (a0 + a1) / 2;
+      const x = Math.cos(am) * (WALL_R - 0.32);
+      const z = Math.sin(am) * (WALL_R - 0.32);
+      if (GATES.some((gt) => gt.outer && Math.hypot(x - gt.x, z - gt.z) < gt.half + 1.2)) continue;
+      const len = 2 * Math.sin((a1 - a0) / 2) * (WALL_R - 0.32) + 0.1;
+      const m = rotateY(translate(identity(), x, 0, z), -am + Math.PI / 2);
+      for (const y of [0.55, 1.55]) g.box(at(m, 0, y, 0, len, 0.12, 0.08), rgb("#4e3826"));
+    }
+    // A frame over every gate, with a lantern hook.
+    for (const gt of GATES) {
+      if (!gt.outer) continue;
+      const m = rotateY(translate(identity(), gt.x, 0, gt.z), Math.atan2(-gt.tz, gt.tx));
+      for (const sd of [-1, 1]) g.box(at(m, sd * (gt.half + 0.15), 1.6, 0, 0.32, 3.2, 0.32), rgb("#5a4030"));
+      g.box(at(m, 0, 3.25, 0, gt.half * 2 + 0.9, 0.26, 0.34), rgb("#4e3826"));
+      g.box(at(m, 0, 2.95, 0, gt.half * 2 + 0.3, 0.1, 0.12), rgb("#3e2c20"));
+    }
+    return g;
+  }
+
+  /** The firing steps: an earth bank inside the palisade, plank-topped, ramped on the camp side. */
+  private buildSteps(): Geo {
+    const g = new Geo();
+    const r0 = WALL_R - 3.6;
+    const r1 = WALL_R - 2.2;
+    const r2 = WALL_R - 0.25;
+    const H = STEP_H;
+    const seg = 180;
+    const lane = (a: number) => {
+      const x = Math.cos(a) * (WALL_R - 1.5);
+      const z = Math.sin(a) * (WALL_R - 1.5);
+      return GATES.some((gt) => gt.outer && Math.abs((x - gt.x) * gt.tx + (z - gt.z) * gt.tz) < gt.half + 0.5);
+    };
+    const earth = rgb("#5c4a3a");
+    const planks = [rgb("#8a6a48"), rgb("#7a5c3e")];
+    const P = (r: number, a: number, y: number) => [Math.cos(a) * r, y, Math.sin(a) * r];
+    const quad = (p: number[][], c: Vec3, inside: number[]) => {
+      const t = [...p[0], ...p[1], ...p[2], ...p[0], ...p[2], ...p[3]];
+      g.add(t, identity(), c, 0, inside as Vec3);
+    };
+    for (let k = 0; k < seg; k++) {
+      const a0 = (k / seg) * Math.PI * 2;
+      const a1 = ((k + 1) / seg) * Math.PI * 2;
+      const am = (a0 + a1) / 2;
+      if (lane(am)) continue;
+      const under = P((r0 + r2) / 2, am, -3);
+      quad([P(r0, a0, 0), P(r1, a0, H), P(r1, a1, H), P(r0, a1, 0)], earth, under);
+      quad([P(r1, a0, H), P(r2, a0, H), P(r2, a1, H), P(r1, a1, H)], planks[k % 2], under);
+      // Close the bank where it stops at a gate.
+      for (const [a, b] of [[a0, a1], [a1, a0]]) {
+        if (!lane(a + (a - b))) continue;
+        const inner = P((r1 + r2) / 2, (a + b) / 2, H / 2);
+        quad([P(r0, a, 0), P(r1, a, H), P(r2, a, H), P(r2, a, 0)], shade(earth, 0.8), inner);
+      }
+    }
+    return g;
+  }
+
+  /** The sniper nest: a plank platform on four legs, railed and roofed, its ladder toward the fire. */
+  private buildNest(): Geo {
+    const g = new Geo();
+    const o = rotateY(translate(identity(), NEST.x, 0, NEST.z), NEST.rot);
+    const h = NEST.h;
+    const e = NEST.half;
+    const wood = rgb("#6e5034");
+    const dark = rgb("#4e3826");
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.box(at(o, sx * (e - 0.2), (h + 2.6) / 2, sz * (e - 0.2), 0.2, h + 2.6, 0.2), dark);
+    // Cross braces on the two sides and the back.
+    for (const sx of [-1, 1]) {
+      const m = rotateX(translate(clone(o), sx * (e - 0.2), h / 2, 0), Math.atan2(2 * (e - 0.2), h) * sx);
+      g.box(at(m, 0, 0, 0, 0.08, Math.hypot(h, 2 * (e - 0.2)), 0.12), wood);
+    }
+    {
+      const m = rotateZ(translate(clone(o), 0, h / 2, -(e - 0.2)), Math.atan2(2 * (e - 0.2), h));
+      g.box(at(m, 0, 0, 0, 0.12, Math.hypot(h, 2 * (e - 0.2)), 0.08), wood);
+    }
+    g.box(at(o, 0, h - 0.1, 0, 2 * e, 0.2, 2 * e), rgb("#7d5b3b"));
+    // Railings, open where the ladder comes up.
+    for (const [x, z, w, d] of [[0, -e, 2 * e, 0.08], [-e, 0, 0.08, 2 * e], [e, 0, 0.08, 2 * e], [-e / 2 - 0.3, e, e - 0.6, 0.08], [e / 2 + 0.3, e, e - 0.6, 0.08]]) {
+      g.box(at(o, x, h + 1.0, z, w, 0.1, d), wood);
+      g.box(at(o, x, h + 0.5, z, w, 0.08, d), dark);
+    }
+    // A roof of planks.
+    g.box(at(rotateX(clone(o), -0.12), 0, h + 2.75, 0.3, 2 * e + 0.5, 0.12, 2 * e + 0.6), rgb("#5a4030"));
+    // The ladder, leaning a little.
+    const lm = rotateX(translate(clone(o), 0, 0, e + 0.75), -0.16);
+    for (const sx of [-0.28, 0.28]) g.box(at(lm, sx, h / 2 + 0.1, 0, 0.07, h + 0.3, 0.07), dark);
+    for (let y = 0.35; y < h; y += 0.38) g.box(at(lm, 0, y, 0, 0.56, 0.05, 0.06), wood);
+    return g;
   }
 
   /** The armory: a counter under a striped awning, guns on the back wall. Local +z faces the fire. */
@@ -1373,6 +1502,7 @@ export class View {
     this.drawClock(now, dt);
     this.drawCamp(now, dt);
     this.drawSentries(now);
+    this.drawBarricades();
     this.drawPickups(now);
     if (me.alive) this.drawGun();
     for (const [x, z] of LANTERNS) {
@@ -1468,6 +1598,11 @@ export class View {
     gl.vertexAttrib4f(5, 0, 0, 0, 1);
     gl.vertexAttrib4f(6, 1, 1, 1, 0);
     gl.drawArrays(gl.TRIANGLES, 0, this.staticCount);
+    for (const b of this.baseMeshes) {
+      if (!b.built()) continue;
+      gl.bindVertexArray(b.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, b.count);
+    }
 
     if (this.nInst) {
       gl.bindVertexArray(this.boxVao);
@@ -1793,6 +1928,31 @@ export class View {
     }
   }
 
+  /** Barricades in the gaps and gates: planks fall away as they are battered, splinters when broken. */
+  private drawBarricades(): void {
+    const w = this.game.world;
+    const wood = [rgb("#8a6a48"), rgb("#6e5034"), rgb("#7d5b3b")];
+    for (const g of GATES) {
+      if (!gateBuilt(g, w.upgrades)) continue;
+      const hp = w.gates[g.id] ?? 1;
+      const m = rotateY(translate(identity(), g.x, 0, g.z), Math.atan2(-g.tz, g.tx));
+      const len = g.half * 2 + 0.3;
+      // Two posts that stay, then up to six planks.
+      for (const sd of [-1, 1]) this.push(at(m, sd * g.half, 0.75, 0, 0.16, 1.5, 0.16), rgb("#4e3826"));
+      const n = hp <= 0 ? 0 : Math.ceil(hp * 6);
+      for (let k = 0; k < 6; k++) {
+        const tilt = Math.sin(g.id * 7.1 + k * 3.3) * 0.08;
+        if (k < n) {
+          if (k < 4) this.push(at(rotateZ(translate(clone(m), 0, 0.3 + k * 0.33, 0.04), tilt), 0, 0, 0, len, 0.22, 0.07), wood[(k + g.id) % 3]);
+          else this.push(at(rotateZ(translate(clone(m), 0, 0.75, -0.06), k === 4 ? 0.42 : -0.42), 0, 0, 0, len * 0.95, 0.2, 0.07), wood[(k + g.id + 1) % 3]);
+        } else if (k < 4) {
+          // Splintered stubs where a plank was.
+          for (const sd of [-1, 1]) this.push(at(rotateZ(translate(clone(m), sd * (g.half - 0.25), 0.3 + k * 0.33, 0.04), sd * 0.5 + tilt), 0, 0, 0, 0.4, 0.16, 0.06), wood[k % 3]);
+        }
+      }
+    }
+  }
+
   /** The team's sentry turrets around the camp. */
   private drawSentries(now: number): void {
     const n = Math.min(6, this.game.world.upgrades[Up.Sentry] ?? 0);
@@ -1939,7 +2099,7 @@ export class View {
     c.font = `700 ${12 * k}px ui-rounded, system-ui, sans-serif`;
     for (const sp of game.spots) {
       const d = Math.hypot(sp.x - this.eyeV[0], sp.z - this.eyeV[2]);
-      if (d > 20) continue;
+      if (d > 20 || (!sp.station && !sp.prompt())) continue;
       const on = game.focus === sp && !game.shopOpen;
       const p = this.project(sp.x, sp.y + (on ? 0.12 : 0), sp.z);
       if (!p) continue;
@@ -1952,6 +2112,28 @@ export class View {
       c.fillText(label, p[0], p[1]);
     }
     c.globalAlpha = 1;
+
+    // Battered barricades show their health to everyone.
+    for (const g of GATES) {
+      const hp = game.world.gates[g.id] ?? 1;
+      if (hp >= 1 || !gateBuilt(g, game.world.upgrades)) continue;
+      const d = Math.hypot(g.x - this.eyeV[0], g.z - this.eyeV[2]);
+      if (d > 45) continue;
+      const p = this.project(g.x, 2.35, g.z);
+      if (!p) continue;
+      const bw = 56 * k;
+      c.globalAlpha = Math.max(0.5, 1 - d / 60);
+      c.fillStyle = "rgba(20,14,24,0.75)";
+      c.fillRect(p[0] - bw / 2 - k, p[1] - k, bw + 2 * k, 6 * k);
+      c.fillStyle = hp > 0.5 ? "#d9a877" : hp > 0.2 ? "#ffb35a" : "#ff6a5a";
+      c.fillRect(p[0] - bw / 2, p[1], bw * Math.max(0, hp), 4 * k);
+      if (hp <= 0) {
+        c.font = `700 ${11 * k}px ui-rounded, system-ui, sans-serif`;
+        c.fillStyle = "#ff8a7a";
+        c.fillText("broken", p[0], p[1] - 9 * k);
+      }
+      c.globalAlpha = 1;
+    }
 
     // Power-up names, so people know what to run for.
     c.font = `700 ${12 * k}px ui-rounded, system-ui, sans-serif`;
@@ -2097,6 +2279,21 @@ export class View {
     c.beginPath();
     c.arc(sx, sy, Math.max(3 * k, R * (CAMP_R / range)), 0, Math.PI * 2);
     c.stroke();
+    if (BASE.palisade) {
+      c.strokeStyle = "rgba(217,168,119,0.8)";
+      c.beginPath();
+      c.arc(sx, sy, R * (WALL_R / range), 0, Math.PI * 2);
+      c.stroke();
+    }
+    // Broken barricades blink red.
+    if (Math.floor(game.net.now() / 400) % 2 === 0) {
+      c.fillStyle = "#ff5a4a";
+      for (const g of GATES) {
+        if (!gateBuilt(g, game.world.upgrades) || (game.world.gates[g.id] ?? 1) > 0) continue;
+        const [gx, gy] = toR(g.x, g.z);
+        c.fillRect(gx - 2.5 * k, gy - 2.5 * k, 5 * k, 5 * k);
+      }
+    }
     for (const z of game.zviews.values()) {
       if (z.dying) continue;
       const [x, y, d] = toR(z.x, z.z);

@@ -1,4 +1,5 @@
-// Synthesised sound for Pale Horde: gunfire, groans, the shop till, the camp clock and a wind bed.
+// Synthesised sound for Pale Horde: gunfire, groans, the shop till, the camp clock, and the
+// world around the camp (wind, the fire, crickets, the horde out in the fog, crows).
 // No audio files, only WebAudio oscillators and filtered noise.
 
 export type Sfx =
@@ -12,6 +13,12 @@ export class Audio {
   private noise: AudioBuffer | null = null;
   private master: GainNode | null = null;
   private wind: GainNode | null = null;
+  private fire: GainNode | null = null;
+  private crackAt = 0;
+  private cricketAt = 0;
+  private farAt = 0;
+  private crowAt = 0;
+  private crickets = 1;
   muted: boolean;
 
   constructor() {
@@ -59,6 +66,79 @@ export class Audio {
     src.connect(lp).connect(this.wind).connect(this.master);
     src.start();
     lfo.start();
+    // The camp fire's low roar, loud only close to it (see ambient()).
+    const roar = ctx.createBufferSource();
+    roar.buffer = this.noise;
+    roar.loop = true;
+    roar.playbackRate.value = 0.7;
+    const rlp = ctx.createBiquadFilter();
+    rlp.type = "lowpass";
+    rlp.frequency.value = 520;
+    this.fire = ctx.createGain();
+    this.fire.gain.value = 0;
+    roar.connect(rlp).connect(this.fire).connect(this.master);
+    roar.start();
+    this.crowAt = ctx.currentTime + 12 + Math.random() * 20;
+  }
+
+  /**
+   * The world's own sounds, every frame: the fire roars and crackles as you come near it
+   * (`fire` is your distance from it), crickets sing between waves and fall quiet during one,
+   * the horde groans far out in the fog while a wave is on, and now and then a crow calls.
+   */
+  ambient(dt: number, wave: boolean, fire: number): void {
+    const ctx = this.ctx;
+    if (!ctx || this.muted || !this.fire) return;
+    const t = ctx.currentTime;
+    const near = Math.max(0, 1 - fire / 9);
+    this.fire.gain.setTargetAtTime(near * near * 0.22, t, 0.25);
+    if (t > this.crackAt) {
+      this.crackAt = t + 0.04 + Math.random() * (0.12 + 0.5 * (1 - near));
+      if (near > 0.05) this.hiss(2200 + Math.random() * 3500, 2.5, 0.015 + Math.random() * 0.035, 0.35 * near * near * (0.3 + Math.random() * 0.7), "bandpass", 0, undefined, this.out(Math.random() * 0.6 - 0.3));
+    }
+    this.crickets += ((wave ? 0 : 1) - this.crickets) * Math.min(1, dt * (wave ? 1.5 : 0.25));
+    if (t > this.cricketAt) {
+      this.cricketAt = t + 0.18 + Math.random() * 0.8;
+      if (this.crickets > 0.05) {
+        const out = this.out(Math.random() * 1.6 - 0.8);
+        const f = 4100 + Math.random() * 700;
+        const n = 2 + Math.floor(Math.random() * 3);
+        for (let i = 0; i < n; i++) this.tone("sine", f, f * 0.98, 0.028, 0.06 * this.crickets, i * 0.05, out);
+      }
+    }
+    if (wave && t > this.farAt) {
+      this.farAt = t + 2 + Math.random() * 5;
+      // A groan from far off: low, long and muffled.
+      const out = this.out(Math.random() * 1.8 - 0.9, 380);
+      const f = 52 + Math.random() * 40;
+      const dur = 1.4 + Math.random() * 1.2;
+      this.tone("sawtooth", f, f * 0.72, dur, 0.09, 0, out);
+      this.hiss(240 + Math.random() * 120, 4, dur * 0.8, 0.12, "bandpass", 0.1, undefined, out);
+    }
+    if (t > this.crowAt) {
+      this.crowAt = t + 22 + Math.random() * 40;
+      const out = this.out(Math.random() * 1.6 - 0.8, 2600);
+      const n = 2 + Math.floor(Math.random() * 2);
+      for (let i = 0; i < n; i++) {
+        const f = 640 + Math.random() * 120;
+        this.tone("sawtooth", f, f * 0.72, 0.17, 0.028, i * 0.34, out);
+        this.hiss(1400, 2, 0.14, 0.05, "bandpass", i * 0.34, undefined, out);
+      }
+    }
+  }
+
+  /** A way to the speakers from somewhere around you: panned left or right, optionally muffled. */
+  private out(pan: number, lowpass = 0): AudioNode {
+    const ctx = this.ctx!;
+    const p = ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.connect(this.master!);
+    if (!lowpass) return p;
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = lowpass;
+    lp.connect(p);
+    return lp;
   }
 
   toggle(): void {
@@ -71,7 +151,7 @@ export class Audio {
     if (this.master) this.master.gain.value = this.muted ? 0 : 0.4;
   }
 
-  private tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0): void {
+  private tone(type: OscillatorType, f0: number, f1: number, dur: number, vol: number, delay = 0, out: AudioNode = this.master!): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
@@ -81,12 +161,12 @@ export class Audio {
     osc.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    osc.connect(g).connect(this.master!);
+    osc.connect(g).connect(out);
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
 
-  private hiss(freq: number, q: number, dur: number, vol: number, type: BiquadFilterType = "bandpass", delay = 0, f1?: number): void {
+  private hiss(freq: number, q: number, dur: number, vol: number, type: BiquadFilterType = "bandpass", delay = 0, f1?: number, out: AudioNode = this.master!): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime + delay;
     const src = ctx.createBufferSource();
@@ -99,7 +179,7 @@ export class Audio {
     const g = ctx.createGain();
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    src.connect(filter).connect(g).connect(this.master!);
+    src.connect(filter).connect(g).connect(out);
     src.start(t, Math.random() * 1.5);
     src.stop(t + dur + 0.02);
   }

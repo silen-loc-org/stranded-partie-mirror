@@ -1698,6 +1698,7 @@ export class Game {
     this.updateSurvivors(now, dt);
     this.updateGrenades(dt, now);
     this.updateShells(now);
+    this.audio.ambient(dt, this.world.phase === Phase.Wave, Math.hypot(this.me.x, this.me.z));
     for (const z of this.zviews.values()) {
       z.flash = Math.max(0, z.flash - dt * 7);
       z.attack += ((z.attacking ? 1 : 0) - z.attack) * Math.min(1, dt * 10);

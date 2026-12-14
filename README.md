@@ -198,7 +198,7 @@ The 3D view is plain WebGL2 with no libraries (`gl.ts` has the matrix, shader an
 
 ## Pale Horde
 
-Pale Horde (`client/src/games/horde/`) is a co-op first-person shooter for up to 8 players. The horde climbs out of the earth 100 to 120 m away, beyond the ring of standing stones, and walks in through the fog toward the camp. Players can't leave the stones.
+Pale Horde (`client/src/games/horde/`) is a co-op first-person shooter for up to 8 players. The horde climbs out of the earth 150 to 175 m away, beyond the ring of standing stones, and walks in through the fog toward the camp. Players can't leave the stones, 80 m out.
 
 The room wins when it has put down **one billion zombies**, counted across every stand. That takes an incremental-game loop: everything grows exponentially with the wave. Zombie health grows ×1.45 per wave, money per kill ×1.36, and how many of the billion each body counts for ×1.4. Upgrades compound on top, but each stand eventually hits a wall. The goal bar at the top is logarithmic, and the room keeps its count, ash, best wave, pool, upgrades and everyone's weapons in shared room state, so nothing is lost when the camp falls or everyone leaves.
 
@@ -223,7 +223,8 @@ The room wins when it has put down **one billion zombies**, counted across every
   - From wave 4, burrowers dig out of the ground 14 to 22 m from a random player.
   - From wave 3, the last part of each wave is a surge: "The ground splits", and the zombies held back claw out of the earth in a ring 9 to 15 m around the team.
 
-  Inside the camp, zombies follow a flow field around the crates, sandbags and the stall, so there is nowhere to hide from them. The sandbag ring has four gaps they funnel through.
+  Zombies follow flow fields toward the players: a fine one (half-metre cells) inside the camp, around the crates, sandbags and the stall, and a coarse one (1.5 m cells) over the whole field inside the stones, around the ruins, the ditch bank and the tree line. There is nowhere to hide from them. The sandbag ring has four gaps they funnel through.
+- **The field:** the camp is a clearing inside a ring of sandbags 12 m across, with four gaps, one toward each point of the compass. Between the camp and the stones, landmarks tell the directions apart in the fog: the old road leaving through the south gap past a signpost and a broken cart, the farmhouse ruins to the north-east, the ditch and its earth bank to the north-west, the water tower to the west and a line of dead trees behind it. They also show faintly on the radar.
 - **Power-ups and streaks:** brutes often, and other zombies now and then, drop a glowing power-up under a pillar of light. It shows on the radar, and whoever walks over it grabs it for the team:
   - Cash bundle
   - Double cash (20 s)

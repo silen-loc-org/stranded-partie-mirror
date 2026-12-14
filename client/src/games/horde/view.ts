@@ -13,7 +13,10 @@ import {
   apply, clone, identity, invert, mul, perspective, program, rgb, rotateX, rotateY, rotateZ, scale, translate,
   type Mat4, type Program, type Vec3,
 } from "../arcana3d/gl";
-import { BOUND_R, EYE, Kind, LANTERNS, MAP, POWERS, Up, WEAPONS, ZOMBIES, mulberry32, sentryPos, type Weapon } from "./data";
+import {
+  BOUND_R, CAMP_R, DITCH, EYE, FOG, Kind, LANTERNS, MAP, POWERS, ROAD_W, RUINS, TOWER, Up, WEAPONS, ZOMBIES, mulberry32, roadX, sentryPos,
+  type Weapon,
+} from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
 
@@ -151,10 +154,21 @@ void main() {
   float st2 = noise(p * 2.2 + 13.0);
   g *= 0.9 + 0.14 * st + 0.08 * st2;
   float r = length(p);
-  float camp = 1.0 - smoothstep(8.0, 11.5, r + (n2 - 0.5) * 4.0);
+  float camp = 1.0 - smoothstep(${(CAMP_R + 3).toFixed(1)}, ${(CAMP_R + 7).toFixed(1)}, r + (n2 - 0.5) * 5.0);
   g = mix(g, vec3(0.4, 0.33, 0.27) * (0.9 + 0.2 * st), camp);
-  float ring = 1.0 - smoothstep(0.0, 1.5, abs(r - 48.0 + (n1 - 0.5) * 2.5));
+  float ring = 1.0 - smoothstep(0.0, 1.5, abs(r - ${(BOUND_R + 2).toFixed(1)} + (n1 - 0.5) * 2.5));
   g = mix(g, vec3(0.34, 0.29, 0.27), ring * 0.55);
+  // The old road south out of the camp, with two wheel ruts.
+  float rd = abs(p.x - 3.5 * sin(p.y * 0.035));
+  float road = (1.0 - smoothstep(${(ROAD_W - 0.5).toFixed(1)}, ${(ROAD_W + 0.4).toFixed(1)}, rd + (n2 - 0.5) * 0.8)) * smoothstep(${(CAMP_R - 2).toFixed(1)}, ${(CAMP_R + 1).toFixed(1)}, p.y);
+  float ruts = 1.0 - smoothstep(0.1, 0.3, abs(rd - 0.8));
+  g = mix(g, vec3(0.47, 0.4, 0.32) * (0.92 + 0.12 * st) * (1.0 - 0.18 * ruts), road * 0.85);
+  // The ditch: dark mud with a glint of standing water down the middle.
+  float dz = abs(p.y - ${DITCH.z.toFixed(1)} + (n1 - 0.5) * 0.6);
+  float inDitch = smoothstep(${(DITCH.x0 - 1).toFixed(1)}, ${DITCH.x0.toFixed(1)}, p.x) * (1.0 - smoothstep(${DITCH.x1.toFixed(1)}, ${(DITCH.x1 + 1).toFixed(1)}, p.x));
+  float ditch = (1.0 - smoothstep(1.0, 1.8, dz)) * inDitch;
+  g = mix(g, vec3(0.2, 0.17, 0.15), ditch * 0.85);
+  g = mix(g, vec3(0.55, 0.48, 0.6), (1.0 - smoothstep(0.15, 0.45, dz)) * inDitch * 0.6 * (0.7 + 0.3 * st2));
   float d = max(uLightDir.y, 0.0);
   vec3 c = g * (vec3(0.42, 0.38, 0.52) + vec3(1.15, 0.82, 0.6) * d * 0.95) + g * points(vW, vec3(0.0, 1.0, 0.0)) * 1.3;
   o = vec4(applyFog(c, vW, 0.0), 1.0);
@@ -798,6 +812,85 @@ export class View {
           g.box(at(m, 0, 0.7 * s, 0, 0.16, 1.4 * s, 0.16), rgb("#4b3d31"));
           break;
         }
+        case "ruin": {
+          // A broken stone wall: blocks of uneven height, the top course falling away.
+          const len = p.len ?? 4;
+          const h = p.h ?? 2;
+          const n = Math.max(2, Math.round(len / 0.62));
+          const bw = len / n;
+          for (let k = 0; k < n; k++) {
+            const x = -len / 2 + bw * (k + 0.5);
+            const edge = Math.min(k, n - 1 - k) / Math.max(1, n / 2);
+            const top = h * (0.45 + 0.55 * Math.min(1, edge * 1.6 + 0.2) * (0.75 + rnd() * 0.25));
+            const c = pick(["#7d7479", "#6d6670", "#857a74", "#736a66"]);
+            g.box(at(base, x, top / 2, 0, bw * 0.98, top, 0.62), c);
+            if (rnd() < 0.35) g.box(at(base, x + (rnd() - 0.5) * 0.2, top + 0.12, (rnd() - 0.5) * 0.15, bw * 0.7, 0.24, 0.5), shade(c, 0.9));
+          }
+          // A darker footing course.
+          g.box(at(base, 0, 0.15, 0, len, 0.3, 0.7), rgb("#57505a"));
+          break;
+        }
+        case "bank": {
+          // Earth heaped up beside the ditch, lumpy along its length.
+          const len = p.len ?? 4;
+          const n = Math.max(2, Math.round(len / 1.4));
+          for (let k = 0; k < n; k++) {
+            const x = -len / 2 + (len / n) * (k + 0.5);
+            const c = pick(["#5e4a36", "#6a5440", "#54432f"]);
+            g.add(blobTris(4, 8, rnd, 0.25), scale(translate(clone(base), x, -0.1, 0), 1.25, (p.h ?? 0.8) * (0.7 + rnd() * 0.25), 1.15), c);
+          }
+          break;
+        }
+        case "tower": {
+          // The water tower: four splayed legs, braces, a tank with a pointed roof and a ladder.
+          const wood = rgb("#4a3a2e");
+          const legH = 6.6;
+          for (let k = 0; k < 4; k++) {
+            const a = Math.PI / 4 + (k * Math.PI) / 2;
+            const leg = rotateX(rotateY(translate(clone(base), Math.cos(a) * 2.3, 0, Math.sin(a) * 2.3), -a + Math.PI / 2), -0.08);
+            g.box(at(leg, 0, legH / 2, 0, 0.26, legH, 0.26), wood);
+          }
+          for (const y of [2.2, 4.6]) {
+            for (let k = 0; k < 4; k++) {
+              const m = rotateY(translate(clone(base), 0, y, 0), (k * Math.PI) / 2);
+              g.box(at(m, 0, 0, 2.15 - y * 0.03, 3.1 - y * 0.08, 0.14, 0.12), wood);
+            }
+          }
+          const tank = translate(clone(base), 0, legH, 0);
+          g.box(at(tank, 0, 0.05, 0, 3.6, 0.15, 3.6), rgb("#3a2e26"));
+          g.add(frustumTris(12, 1), scale(clone(tank), 1.75, 2.4, 1.75), rgb("#6e5440"), 0, [0, 0.5, 0]);
+          for (const y of [0.5, 1.4, 2.2]) g.add(frustumTris(12, 1), scale(translate(clone(tank), 0, y, 0), 1.8, 0.08, 1.8), rgb("#2f2a2a"), 0, [0, 0.5, 0]);
+          g.add(frustumTris(12, 0), scale(translate(clone(tank), 0, 2.4, 0), 2.0, 1.2, 2.0), rgb("#5a3a34"), 0, [0, 0.3, 0]);
+          // The ladder up one leg.
+          const lad = translate(clone(base), 0, 0, 2.5);
+          for (const x of [-0.22, 0.22]) g.box(at(lad, x, legH / 2, 0, 0.06, legH, 0.06), wood);
+          for (let y = 0.4; y < legH; y += 0.45) g.box(at(lad, 0, y, 0, 0.44, 0.04, 0.05), wood);
+          break;
+        }
+        case "cart": {
+          // A broken cart off the side of the road, one wheel lying in the grass.
+          const wood = rgb("#6b4a32");
+          const dark = rgb("#3e2c20");
+          const tilt = rotateZ(clone(base), 0.16);
+          g.box(at(tilt, 0, 0.75, 0, 1.6, 0.12, 2.8), wood);
+          for (const x of [-0.8, 0.8]) g.box(at(tilt, x, 1.0, 0, 0.08, 0.45, 2.8), wood);
+          g.box(at(tilt, 0, 1.0, 1.4, 1.6, 0.45, 0.08), wood);
+          for (const x of [-0.35, 0.35]) g.box(at(rotateX(clone(tilt), 0.25), x, 0.5, -2.2, 0.09, 0.09, 1.9), dark);
+          const wheel = rotateZ(translate(clone(base), 0.9, 0.62, 0.3), Math.PI / 2);
+          g.add(frustumTris(10, 1), scale(wheel, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
+          const fallen = translate(clone(base), -1.7, 0.05, -0.6);
+          g.add(frustumTris(10, 1), scale(fallen, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
+          for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.5, 0.95, 0.5 + (k % 2) * 0.4, 0.4, 0.35, 0.4), rgb(k % 2 ? "#a08f6c" : "#94845f"));
+          break;
+        }
+        case "sign": {
+          // A signpost by the south gap: two boards pointing down the road and back to camp.
+          const wood = rgb("#4b3d31");
+          g.box(at(base, 0, 1.2, 0, 0.14, 2.4, 0.14), wood);
+          g.box(at(rotateY(translate(clone(base), 0, 2.0, 0), 1.4), 0.35, 0, 0, 0.9, 0.24, 0.05), rgb("#8a6e4e"));
+          g.box(at(rotateY(translate(clone(base), 0, 1.6, 0), -1.9), 0.35, 0, 0, 0.8, 0.22, 0.05), rgb("#7a5f42"));
+          break;
+        }
         case "tuft": {
           const n = 3 + Math.floor(rnd() * 3);
           for (let k = 0; k < n; k++) {
@@ -1177,7 +1270,7 @@ export class View {
       gl.uniform3fv(p.u("uCam"), this.eyeV);
       gl.uniform3fv(p.u("uSun"), this.sun);
       gl.uniform3fv(p.u("uLightDir"), this.lightDir);
-      gl.uniform1f(p.u("uFog"), 0.0155);
+      gl.uniform1f(p.u("uFog"), FOG);
       gl.uniform1f(p.u("uTime"), now % 1e6);
       gl.uniform4fv(p.u("uL"), L);
       gl.uniform3fv(p.u("uLC"), LC);
@@ -1732,7 +1825,7 @@ export class View {
     const R = 64 * k;
     const cx = this.overlay.width - R - 18 * k;
     const cy = this.overlay.height - R - 150 * k;
-    const range = 70;
+    const range = 100;
     const me = game.me;
     const rx = Math.cos(me.yaw);
     const rz = Math.sin(me.yaw);
@@ -1759,10 +1852,34 @@ export class View {
     c.setLineDash([3 * k, 4 * k]);
     c.stroke();
     c.setLineDash([]);
+    // Landmarks, faintly, so the radar helps tell the directions apart.
+    c.strokeStyle = "rgba(240,225,210,0.22)";
+    c.lineWidth = 2 * k;
+    c.beginPath();
+    for (let z = CAMP_R; z <= BOUND_R; z += 8) {
+      const [x, y] = toR(roadX(z), z);
+      if (z === CAMP_R) c.moveTo(x, y);
+      else c.lineTo(x, y);
+    }
+    c.stroke();
+    c.beginPath();
+    const [d0x, d0y] = toR(DITCH.x0, DITCH.z);
+    const [d1x, d1y] = toR(DITCH.x1, DITCH.z);
+    c.moveTo(d0x, d0y);
+    c.lineTo(d1x, d1y);
+    c.stroke();
+    c.fillStyle = "rgba(240,225,210,0.3)";
+    for (const [x, z, s] of [[RUINS.x, RUINS.z, 4], [TOWER.x, TOWER.z, 3]] as const) {
+      const [lx, ly] = toR(x, z);
+      c.fillRect(lx - s * k, ly - s * k, 2 * s * k, 2 * s * k);
+    }
     // The camp.
     const [sx, sy] = toR(0, 0);
-    c.fillStyle = "#b8ff9a";
-    c.fillRect(sx - 3 * k, sy - 3 * k, 6 * k, 6 * k);
+    c.strokeStyle = "#b8ff9a";
+    c.lineWidth = 1.5 * k;
+    c.beginPath();
+    c.arc(sx, sy, Math.max(3 * k, R * (CAMP_R / range)), 0, Math.PI * 2);
+    c.stroke();
     for (const z of game.zviews.values()) {
       if (z.dying) continue;
       const [x, y, d] = toR(z.x, z.z);

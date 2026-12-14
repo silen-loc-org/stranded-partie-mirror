@@ -7,10 +7,10 @@
 // progress (kills, ash, best wave, victory) is kept in shared room state.
 
 import {
-  ATTACK_CD, ATTACK_WINDUP, MAP, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
+  ATTACK_CD, ATTACK_WINDUP, BOUND_R, CAMP_R, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
   PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES, UPGRADES,
   UPGRADE_SLOTS, Up, WEAPONS, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
-  comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, pickKind, resolve, rollPower, sentryPos, waveBonus,
+  comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, obstaclesAt, pickKind, resolve, rollPower, sentryPos, waveBonus,
   waveSize, worthAt,
 } from "./data";
 import {
@@ -94,126 +94,151 @@ function blocker(x: number, z: number, dx: number, dz: number, dist: number, r: 
   const look = Math.min(dist, 3);
   let best: Obstacle | null = null;
   let bt = Infinity;
-  for (const o of MAP.obstacles) {
-    const ox = o.x - x;
-    const oz = o.z - z;
-    const t = ox * ux + oz * uz;
-    if (t <= 0 || t > look + o.r) continue;
-    const px = ox - ux * t;
-    const pz = oz - uz * t;
-    const clear = o.r + r + 0.15;
-    if (px * px + pz * pz < clear * clear && t < bt) {
-      bt = t;
-      best = o;
+  // Look at the obstacles around the walker and around the point it is heading for.
+  for (const list of [obstaclesAt(x, z), obstaclesAt(x + ux * look, z + uz * look)]) {
+    for (const o of list) {
+      const ox = o.x - x;
+      const oz = o.z - z;
+      const t = ox * ux + oz * uz;
+      if (t <= 0 || t > look + o.r) continue;
+      const px = ox - ux * t;
+      const pz = oz - uz * t;
+      const clear = o.r + r + 0.15;
+      if (px * px + pz * pz < clear * clear && t < bt) {
+        bt = t;
+        best = o;
+      }
     }
   }
   return best;
 }
 
-// ---- finding the way through the camp ----------------------------------------------
+// ---- finding the way ------------------------------------------------------------------
 //
 // The camp is cluttered (a broken ring of sandbags, crates, the shop stall), and
-// greedy steering gets stuck on its concave walls. Within NAV_R of the middle,
-// zombies follow a flow field: a breadth-first search over a 0.5 m grid from
-// each player's cell, refreshed twice a second. Out in the field the obstacles
-// are single trees and rocks, and steering around them is enough.
+// the field has long walls (the ruins, the ditch's bank, the tree line). Greedy
+// steering gets stuck on concave walls, so zombies follow flow fields: a
+// breadth-first search from each player's cell, refreshed twice a second. A
+// fine grid covers the camp, where the gaps are narrow, and a coarse one covers
+// the whole field inside the stones. Beyond it the obstacles are single trees
+// and rocks, and steering around them is enough.
 
-const NAV_R = 16;
-const CELL = 0.5;
-const NAV_N = (NAV_R * 2) / CELL;
-const NAV_BLOCKED = (() => {
-  const g = new Uint8Array(NAV_N * NAV_N);
-  for (let j = 0; j < NAV_N; j++) {
-    for (let i = 0; i < NAV_N; i++) {
-      const x = -NAV_R + (i + 0.5) * CELL;
-      const z = -NAV_R + (j + 0.5) * CELL;
-      for (const o of MAP.obstacles) {
-        if (Math.hypot(o.x - x, o.z - z) < o.r + 0.5) {
-          g[j * NAV_N + i] = 1;
-          break;
+class NavGrid {
+  readonly n: number;
+  readonly blocked: Uint8Array;
+  private queue: Int32Array;
+
+  /** A square grid of `cell`-sized cells out to `r` from the middle. A cell is blocked within `pad` (at most GRID_PAD) of an obstacle. */
+  constructor(readonly r: number, readonly cell: number, pad: number) {
+    const n = (this.n = Math.round((r * 2) / cell));
+    this.blocked = new Uint8Array(n * n);
+    this.queue = new Int32Array(n * n);
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const x = -r + (i + 0.5) * cell;
+        const z = -r + (j + 0.5) * cell;
+        for (const o of obstaclesAt(x, z)) {
+          if (Math.hypot(o.x - x, o.z - z) < o.r + pad) {
+            this.blocked[j * n + i] = 1;
+            break;
+          }
         }
       }
     }
   }
-  return g;
-})();
 
-function navCell(x: number, z: number): number {
-  const i = Math.floor((x + NAV_R) / CELL);
-  const j = Math.floor((z + NAV_R) / CELL);
-  if (i < 0 || j < 0 || i >= NAV_N || j >= NAV_N) return -1;
-  return j * NAV_N + i;
-}
-
-/** Steps from every cell to the cell at (x, z), walking around blocked cells (-1 = no way). */
-function navField(x: number, z: number): Int16Array {
-  const dist = new Int16Array(NAV_N * NAV_N).fill(-1);
-  // A player out in the field pulls the camp's zombies toward the nearest edge of the grid.
-  const edge = NAV_R - CELL / 2;
-  x = Math.max(-edge, Math.min(edge, x));
-  z = Math.max(-edge, Math.min(edge, z));
-  const start = navCell(x, z);
-  if (start < 0) return dist;
-  const queue = new Int32Array(NAV_N * NAV_N);
-  let head = 0;
-  let tail = 0;
-  dist[start] = 0;
-  queue[tail++] = start;
-  // A player pressed against the sandbags may stand in a blocked cell: every
-  // open cell within reach of them is a goal too.
-  const si = start % NAV_N;
-  const sj = (start - si) / NAV_N;
-  const k = Math.ceil(1.3 / CELL);
-  for (let j = Math.max(0, sj - k); j <= Math.min(NAV_N - 1, sj + k); j++) {
-    for (let i = Math.max(0, si - k); i <= Math.min(NAV_N - 1, si + k); i++) {
-      const c = j * NAV_N + i;
-      if (dist[c] >= 0 || NAV_BLOCKED[c]) continue;
-      if (Math.hypot(-NAV_R + (i + 0.5) * CELL - x, -NAV_R + (j + 0.5) * CELL - z) > 1.3) continue;
-      dist[c] = 0;
-      queue[tail++] = c;
-    }
+  /** Whether (x, z) is at least `margin` inside the grid. */
+  covers(x: number, z: number, margin: number): boolean {
+    const e = this.r - margin;
+    return Math.abs(x) < e && Math.abs(z) < e;
   }
-  while (head < tail) {
-    const c = queue[head++];
-    const i = c % NAV_N;
-    const j = (c - i) / NAV_N;
-    const d = dist[c] + 1;
-    if (i > 0 && dist[c - 1] < 0 && !NAV_BLOCKED[c - 1]) (dist[c - 1] = d), (queue[tail++] = c - 1);
-    if (i < NAV_N - 1 && dist[c + 1] < 0 && !NAV_BLOCKED[c + 1]) (dist[c + 1] = d), (queue[tail++] = c + 1);
-    if (j > 0 && dist[c - NAV_N] < 0 && !NAV_BLOCKED[c - NAV_N]) (dist[c - NAV_N] = d), (queue[tail++] = c - NAV_N);
-    if (j < NAV_N - 1 && dist[c + NAV_N] < 0 && !NAV_BLOCKED[c + NAV_N]) (dist[c + NAV_N] = d), (queue[tail++] = c + NAV_N);
-  }
-  return dist;
-}
 
-/** Direction (as an angle) down the flow field from (x, z), or null when the field cannot help. */
-function navStep(field: Int16Array, x: number, z: number): number | null {
-  const c = navCell(x, z);
-  if (c < 0) return null;
-  const i = c % NAV_N;
-  const j = (c - i) / NAV_N;
-  let best = field[c] >= 0 ? field[c] : 32767;
-  let bx = 0;
-  let bz = 0;
-  for (let dj = -1; dj <= 1; dj++) {
-    for (let di = -1; di <= 1; di++) {
-      if (!di && !dj) continue;
-      const ni = i + di;
-      const nj = j + dj;
-      if (ni < 0 || nj < 0 || ni >= NAV_N || nj >= NAV_N) continue;
-      const d = field[nj * NAV_N + ni];
-      // Diagonals only when both sides are open, so nobody cuts a corner into a wall.
-      if (d < 0 || (di && dj && (NAV_BLOCKED[j * NAV_N + ni] || NAV_BLOCKED[nj * NAV_N + i]))) continue;
-      if (d < best) {
-        best = d;
-        bx = -NAV_R + (ni + 0.5) * CELL;
-        bz = -NAV_R + (nj + 0.5) * CELL;
+  cellAt(x: number, z: number): number {
+    const i = Math.floor((x + this.r) / this.cell);
+    const j = Math.floor((z + this.r) / this.cell);
+    if (i < 0 || j < 0 || i >= this.n || j >= this.n) return -1;
+    return j * this.n + i;
+  }
+
+  /** Steps from every cell to the cell at (x, z), walking around blocked cells (-1 = no way). */
+  field(x: number, z: number): Int16Array {
+    const { n, cell, r, blocked } = this;
+    const dist = new Int16Array(n * n).fill(-1);
+    // A player outside the grid pulls its zombies toward the nearest edge.
+    const edge = r - cell / 2;
+    x = Math.max(-edge, Math.min(edge, x));
+    z = Math.max(-edge, Math.min(edge, z));
+    const start = this.cellAt(x, z);
+    if (start < 0) return dist;
+    const queue = this.queue;
+    let head = 0;
+    let tail = 0;
+    dist[start] = 0;
+    queue[tail++] = start;
+    // A player pressed against a wall may stand in a blocked cell: every open
+    // cell within reach of them is a goal too.
+    const reach = Math.max(1.3, cell * 1.5);
+    const si = start % n;
+    const sj = (start - si) / n;
+    const k = Math.ceil(reach / cell);
+    for (let j = Math.max(0, sj - k); j <= Math.min(n - 1, sj + k); j++) {
+      for (let i = Math.max(0, si - k); i <= Math.min(n - 1, si + k); i++) {
+        const c = j * n + i;
+        if (dist[c] >= 0 || blocked[c]) continue;
+        if (Math.hypot(-r + (i + 0.5) * cell - x, -r + (j + 0.5) * cell - z) > reach) continue;
+        dist[c] = 0;
+        queue[tail++] = c;
       }
     }
+    while (head < tail) {
+      const c = queue[head++];
+      const i = c % n;
+      const j = (c - i) / n;
+      const d = dist[c] + 1;
+      if (i > 0 && dist[c - 1] < 0 && !blocked[c - 1]) (dist[c - 1] = d), (queue[tail++] = c - 1);
+      if (i < n - 1 && dist[c + 1] < 0 && !blocked[c + 1]) (dist[c + 1] = d), (queue[tail++] = c + 1);
+      if (j > 0 && dist[c - n] < 0 && !blocked[c - n]) (dist[c - n] = d), (queue[tail++] = c - n);
+      if (j < n - 1 && dist[c + n] < 0 && !blocked[c + n]) (dist[c + n] = d), (queue[tail++] = c + n);
+    }
+    return dist;
   }
-  if (best === 32767 || (bx === 0 && bz === 0)) return null;
-  return Math.atan2(bx - x, -(bz - z));
+
+  /** Direction (as an angle) down the flow field from (x, z), or null when the field cannot help. */
+  step(field: Int16Array, x: number, z: number): number | null {
+    const { n, cell, r, blocked } = this;
+    const c = this.cellAt(x, z);
+    if (c < 0) return null;
+    const i = c % n;
+    const j = (c - i) / n;
+    let best = field[c] >= 0 ? field[c] : 32767;
+    let bx = 0;
+    let bz = 0;
+    let found = false;
+    for (let dj = -1; dj <= 1; dj++) {
+      for (let di = -1; di <= 1; di++) {
+        if (!di && !dj) continue;
+        const ni = i + di;
+        const nj = j + dj;
+        if (ni < 0 || nj < 0 || ni >= n || nj >= n) continue;
+        const d = field[nj * n + ni];
+        // Diagonals only when both sides are open, so nobody cuts a corner into a wall.
+        if (d < 0 || (di && dj && (blocked[j * n + ni] || blocked[nj * n + i]))) continue;
+        if (d < best) {
+          best = d;
+          bx = -r + (ni + 0.5) * cell;
+          bz = -r + (nj + 0.5) * cell;
+          found = true;
+        }
+      }
+    }
+    if (!found) return null;
+    return Math.atan2(bx - x, -(bz - z));
+  }
 }
+
+/** The camp at half-metre cells, and the whole field inside the stones at metre-and-a-half cells. Built when a client first hosts. */
+let FINE: NavGrid;
+let COARSE: NavGrid;
 
 const SNAP_MS = 80;
 
@@ -304,9 +329,12 @@ export class Director {
   private combos = new Map<number, { n: number; last: number }>();
   private sentryAt: number[] = [0, 0, 0, 0, 0, 0];
   private nuking = false;
-  private fields = new Map<number, { at: number; x: number; z: number; f: Int16Array }>();
+  /** Flow fields toward each player, per grid. */
+  private fields = [new Map<number, { at: number; x: number; z: number; f: Int16Array }>(), new Map<number, { at: number; x: number; z: number; f: Int16Array }>()];
 
   constructor(private io: HostIO) {
+    FINE ??= new NavGrid(CAMP_R + 10, 0.5, 0.5);
+    COARSE ??= new NavGrid(BOUND_R + 12, 1.5, 0.9);
     const s = io.load();
     if (s) {
       this.total = s.total || 0;
@@ -390,7 +418,7 @@ export class Director {
 
     // Power-ups: brutes are generous, the rest now and then.
     const chance = z.kind === ZKind.Brute ? 0.3 : 1 / 45;
-    if (!this.nuking && this.pickups.length < 4 && Math.random() < chance && Math.hypot(z.x, z.z) < 60) {
+    if (!this.nuking && this.pickups.length < 4 && Math.random() < chance && Math.hypot(z.x, z.z) < BOUND_R - 2) {
       this.pickups.push({ id: this.nextPickup, kind: rollPower(Math.random()), x: z.x, z: z.z, until: now + PICKUP_LIFE });
       this.nextPickup = (this.nextPickup + 1) & 0xffff || 1;
     }
@@ -557,12 +585,14 @@ export class Director {
     if (this.dirty && now - this.lastSave >= SAVE_MS) this.save(now);
   }
 
-  /** The flow field toward a player, refreshed when it is old and they have moved. */
-  private field(t: Target, now: number): Int16Array {
-    let f = this.fields.get(t.id);
-    if (!f || (now - f.at > 500 && Math.hypot(f.x - t.x, f.z - t.z) > CELL * 0.5)) {
-      f = { at: now, x: t.x, z: t.z, f: navField(t.x, t.z) };
-      this.fields.set(t.id, f);
+  /** The flow field toward a player on grid `g` (0 fine, 1 coarse), refreshed when it is old and they have moved. */
+  private field(g: 0 | 1, t: Target, now: number): Int16Array {
+    const grid = g ? COARSE : FINE;
+    const cache = this.fields[g];
+    let f = cache.get(t.id);
+    if (!f || (now - f.at > 500 && Math.hypot(f.x - t.x, f.z - t.z) > grid.cell * 0.5)) {
+      f = { at: now, x: t.x, z: t.z, f: grid.field(t.x, t.z) };
+      cache.set(t.id, f);
     }
     return f.f;
   }
@@ -651,9 +681,10 @@ export class Director {
         zz = atZ + (Math.random() - 0.5) * spread;
         // Never inside the sandbag ring.
         const d = Math.hypot(x, zz);
-        if (d < 10) {
-          x *= 10 / (d || 1);
-          zz *= 10 / (d || 1);
+        const out = CAMP_R + 2.5;
+        if (d < out) {
+          x *= out / (d || 1);
+          zz *= out / (d || 1);
         }
       }
       const z: Zombie = {
@@ -716,16 +747,23 @@ export class Director {
       if (best > (target ? reach * 0.8 : 3)) {
         // Lurch in fast from the fog, but walk once in the camp: a long stride
         // there would overshoot the flow field into a wall.
-        const inCamp = Math.hypot(z.x, z.z) < NAV_R + 2;
-        const far = best > FAR_DIST && !inCamp ? FAR_SPEED : 1;
-        const sp = Math.min(inCamp ? CELL * 0.6 : Infinity, def.speed * speedScale * far * dt);
+        const fine = FINE.covers(z.x, z.z, 1);
+        const far = best > FAR_DIST && !fine ? FAR_SPEED : 1;
+        const sp = Math.min(fine ? FINE.cell * 0.6 : COARSE.cell * 0.6, def.speed * speedScale * far * dt);
         // Weave a little so packs spread out on the way in.
         const weave = Math.sin(now / 900 + z.wobble) * (best > 12 ? 0.45 : 0.1);
         let dirA = Math.atan2(dx, -dz) + weave;
-        // In the camp, follow the flow field toward the target; out in the field, walk around trees and rocks.
-        const field = target && best > 1.5 && Math.hypot(z.x, z.z) < NAV_R - 1 ? this.field(target, now) : null;
-        const step = field ? navStep(field, z.x, z.z) : null;
-        const o = step === null && Math.hypot(z.x, z.z) < 60 ? blocker(z.x, z.z, dx, dz, best, def.r) : null;
+        // Inside the stones, follow a flow field toward the target (the fine one
+        // in the camp); beyond them, walk around the trees and rocks.
+        let step: number | null = null;
+        if (target && best > 1.5) {
+          if (fine) step = FINE.step(this.field(0, target, now), z.x, z.z);
+          else if (COARSE.covers(z.x, z.z, 1.5)) step = COARSE.step(this.field(1, target, now), z.x, z.z);
+        }
+        // The coarse field only knows the way to within a cell or two; close in,
+        // walk straight at them unless something is in the way.
+        if (step !== null && !fine && best < 4 && !blocker(z.x, z.z, dx, dz, best, def.r)) step = null;
+        const o = step === null ? blocker(z.x, z.z, dx, dz, best, def.r) : null;
         if (step !== null) dirA = step;
         if (o) {
           const oa = Math.atan2(o.x - z.x, -(o.z - z.z));
@@ -750,7 +788,7 @@ export class Director {
       }
     }
     separate(zs);
-    for (const z of zs) if (Math.hypot(z.x, z.z) < 60) resolve(z, ZOMBIES[z.kind].r);
+    for (const z of zs) resolve(z, ZOMBIES[z.kind].r);
   }
 
   private wipe(now: number, targets: Target[]): void {

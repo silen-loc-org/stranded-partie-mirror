@@ -10,10 +10,14 @@ export const GRAVITY = 18;
 export const JUMP = 6.2;
 export const MAX_HP = 100;
 /** Players may not leave this circle (the ring of standing stones). */
-export const BOUND_R = 46;
+export const BOUND_R = 80;
 /** The horde rises out of the fog between these radii. */
-export const SPAWN_R0 = 96;
-export const SPAWN_R1 = 118;
+export const SPAWN_R0 = 150;
+export const SPAWN_R1 = 175;
+/** Radius of the camp's ring of sandbags. The horde never climbs out of the ground inside it. */
+export const CAMP_R = 12;
+/** Fog density: how fast the field fades into the mauve haze. */
+export const FOG = 0.0105;
 export const START_POOL = 500;
 /** Seconds between waves (the shopping break). */
 /** Seconds between someone winding the clock and the wave coming out of the fog. */
@@ -421,8 +425,8 @@ export const ZOMBIES: ZombieDef[] = [
 ];
 
 /** Far from any player the horde lopes across the field faster than it fights. */
-export const FAR_SPEED = 3;
-export const FAR_DIST = 34;
+export const FAR_SPEED = 4;
+export const FAR_DIST = 40;
 export const REACH = 1.05;
 export const ATTACK_WINDUP = 420;
 export const ATTACK_CD = 1150;
@@ -455,12 +459,19 @@ export interface Obstacle {
   h: number;
 }
 
+export type PropKind =
+  | "tree" | "rock" | "stone" | "lantern" | "sandbag" | "crate" | "tuft" | "post"
+  | "ruin" | "bank" | "tower" | "cart" | "sign";
+
 export interface Prop {
-  kind: "tree" | "rock" | "stone" | "lantern" | "sandbag" | "crate" | "tuft" | "post";
+  kind: PropKind;
   x: number;
   z: number;
   rot: number;
   s: number;
+  /** Walls and banks: length along their local x axis, and height. */
+  len?: number;
+  h?: number;
 }
 
 export function mulberry32(seed: number): () => number {
@@ -475,10 +486,26 @@ export function mulberry32(seed: number): () => number {
 }
 
 export const LANTERNS: [number, number][] = [];
-for (let i = 0; i < 6; i++) {
-  const a = (i / 6) * Math.PI * 2 + 0.3;
-  LANTERNS.push([Math.cos(a) * 10.5, Math.sin(a) * 10.5]);
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+  LANTERNS.push([Math.cos(a) * 10, Math.sin(a) * 10]);
 }
+
+// ---- landmarks between the camp and the stones ----------------------------------------
+//
+// They tell the directions apart in the fog, and the long ones (the ruins, the
+// ditch, the tree line) are terrain the horde has to route around. The ground
+// shader draws the road and the ditch from the same numbers.
+
+/** The old road leaves the camp through the south gap (+z) and winds out past the stones. */
+export const roadX = (z: number) => 3.5 * Math.sin(z * 0.035);
+export const ROAD_W = 2.2;
+/** The ditch north-west of the camp: a straight trench with an earth bank on the camp side. */
+export const DITCH = { x0: -42, x1: 6, z: -44 };
+/** The farmhouse ruins north-east of the camp. */
+export const RUINS = { x: 36, z: -30, rot: 0.5 };
+/** The water tower west of the camp, the tallest thing on the field. */
+export const TOWER = { x: -44, z: 30 };
 
 /** The camp and the field around it. Every client builds the same map from the same seed. */
 function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
@@ -486,15 +513,23 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
   const props: Prop[] = [];
   const obstacles: Obstacle[] = [];
   const free = (x: number, z: number, r: number) => obstacles.every((o) => Math.hypot(o.x - x, o.z - z) > o.r + r);
+  /** A straight wall of circles from (ax, az) to (bx, bz), for anything long. */
+  const wall = (ax: number, az: number, bx: number, bz: number, r: number, h: number) => {
+    const len = Math.hypot(bx - ax, bz - az);
+    const n = Math.max(1, Math.ceil(len / (r * 1.5)));
+    for (let k = 0; k <= n; k++) obstacles.push({ x: ax + ((bx - ax) * k) / n, z: az + ((bz - az) * k) / n, r, h });
+  };
+  const offRoad = (x: number, z: number, margin: number) => z < CAMP_R || Math.abs(x - roadX(z)) > ROAD_W + margin;
 
   // The shop stall in the middle of the camp, with the wall clock on its back.
   obstacles.push({ x: 0, z: 0, r: 1.5, h: 2.4 });
-  // A broken ring of sandbags with four gaps.
-  for (let i = 0; i < 16; i++) {
-    if (i % 4 === 0) continue;
-    const a = (i / 16) * Math.PI * 2;
-    const x = Math.cos(a) * 7;
-    const z = Math.sin(a) * 7;
+  // A broken ring of sandbags with four gaps, one toward each point of the compass.
+  const BAGS = 28;
+  for (let i = 0; i < BAGS; i++) {
+    if (i % 7 === 0) continue;
+    const a = (i / BAGS) * Math.PI * 2;
+    const x = Math.cos(a) * CAMP_R;
+    const z = Math.sin(a) * CAMP_R;
     props.push({ kind: "sandbag", x, z, rot: -a, s: 1 });
     obstacles.push({ x, z, r: 0.95, h: 0.9 });
   }
@@ -504,55 +539,163 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
   }
   // Crates of supplies between the stall and the sandbags, with room to walk all
   // the way round them: a pocket against the sandbags would be a hiding spot.
-  const crates: [number, number, number][] = [[2.6, -2.9, 0.3], [-3.0, 2.5, 1.1], [3.0, 2.4, 0.7], [-2.5, -3.0, 2.2]];
+  const crates: [number, number, number][] = [[3.4, -4.2, 0.3], [-4.4, 3.4, 1.1], [4.6, 3.8, 0.7], [-3.6, -4.6, 2.2], [7.4, -1.6, 0.4], [-7.2, 1.2, 1.9]];
   for (const [x, z, rot] of crates) {
     props.push({ kind: "crate", x, z, rot, s: 1 });
     obstacles.push({ x, z, r: 0.75, h: 1 });
   }
-  // Standing stones mark the edge of the field you may walk.
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2 + rnd() * 0.08;
+
+  // The road: a signpost by the south gap and a broken cart further out.
+  props.push({ kind: "sign", x: roadX(16) + 3.4, z: 16, rot: 0.2, s: 1 });
+  obstacles.push({ x: roadX(16) + 3.4, z: 16, r: 0.2, h: 2.4 });
+  {
+    const cz = 47;
+    const cx = roadX(cz) + 1.2;
+    props.push({ kind: "cart", x: cx, z: cz, rot: 0.35, s: 1 });
+    obstacles.push({ x: cx - 0.5, z: cz - 0.9, r: 1.0, h: 1.2 }, { x: cx + 0.5, z: cz + 0.9, r: 1.0, h: 1.2 });
+  }
+
+  // The farmhouse ruins: four broken stone walls, open on two sides.
+  {
+    const { x: rx, z: rz, rot } = RUINS;
+    const c = Math.cos(rot);
+    const sn = Math.sin(rot);
+    const to = (lx: number, lz: number): [number, number] => [rx + lx * c - lz * sn, rz + lx * sn + lz * c];
+    // [from, to, height] in the ruin's own frame; the gaps are the doorway and the fallen corner.
+    // Every gap is at least 3.5 m wide, so the coarse flow field sees it as open.
+    const walls: [number, number, number, number, number][] = [
+      [-6, -4, 0, -4, 2.6], [4, -4, 6, -4, 1.4],
+      [6, -4, 6, 0.5, 2.2],
+      [2.5, 4, -6, 4, 1.1],
+      [-6, 4, -6, -0.5, 1.8],
+    ];
+    for (const [ax, az, bx, bz, h] of walls) {
+      const [x0, z0] = to(ax, az);
+      const [x1, z1] = to(bx, bz);
+      wall(x0, z0, x1, z1, 0.5, h);
+      props.push({ kind: "ruin", x: (x0 + x1) / 2, z: (z0 + z1) / 2, rot: -Math.atan2(z1 - z0, x1 - x0), s: 1, len: Math.hypot(x1 - x0, z1 - z0) + 0.6, h });
+    }
+    // Rubble where the walls came down.
+    for (const [lx, lz] of [[2.0, -5.4], [7.2, 3.4], [-3.2, 5.0], [-7.0, -2.2], [0.5, 0.5]]) {
+      const [x, z] = to(lx, lz);
+      const s = 0.45 + rnd() * 0.3;
+      props.push({ kind: "rock", x, z, rot: rnd() * 6, s });
+      obstacles.push({ x, z, r: 1.1 * s, h: 1.3 * s });
+    }
+  }
+
+  // The ditch, with an earth bank on the camp side and two crossings.
+  {
+    const { x0, x1, z } = DITCH;
+    const bz = z + 2.2;
+    const gaps = [-24, -4];
+    let from = x0;
+    for (const g of [...gaps, x1 + 3]) {
+      const to = Math.min(x1, g - 2.5);
+      if (to > from + 1) {
+        wall(from, bz, to, bz, 0.7, 0.8);
+        props.push({ kind: "bank", x: (from + to) / 2, z: bz, rot: 0, s: 1, len: to - from + 1, h: 0.8 });
+      }
+      from = g + 2.5;
+    }
+  }
+
+  // The water tower: four legs and a tank, seen from anywhere on the field.
+  props.push({ kind: "tower", x: TOWER.x, z: TOWER.z, rot: 0.3, s: 1 });
+  for (let k = 0; k < 4; k++) {
+    // The prop is turned by rot 0.3, which rotateY applies as -0.3 in map angles.
+    const a = -0.3 + Math.PI / 4 + (k * Math.PI) / 2;
+    obstacles.push({ x: TOWER.x + Math.cos(a) * 2.3, z: TOWER.z + Math.sin(a) * 2.3, r: 0.3, h: 9 });
+  }
+
+  // A tree line to the west, with gaps the horde squeezes through.
+  for (let a = 2.55; a < 3.95; a += 0.062) {
+    if (Math.abs(a - 2.95) < 0.07 || Math.abs(a - 3.55) < 0.07) continue;
+    const d = 57 + (rnd() - 0.5) * 3;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    if (!free(x, z, 1)) continue;
+    const s = 0.9 + rnd() * 0.6;
+    props.push({ kind: "tree", x, z, rot: rnd() * Math.PI * 2, s });
+    obstacles.push({ x, z, r: 0.35 * s, h: 7 * s });
+  }
+
+  // Standing stones mark the edge of the field you may walk. The road passes between two of them.
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2 + rnd() * 0.05;
     const x = Math.cos(a) * (BOUND_R + 2);
     const z = Math.sin(a) * (BOUND_R + 2);
     const s = 0.8 + rnd() * 0.7;
+    if (!offRoad(x, z, 1.5)) continue;
     props.push({ kind: "stone", x, z, rot: rnd() * Math.PI, s });
     obstacles.push({ x, z, r: 0.75 * s, h: 3 * s });
   }
   // Dead trees and rocks scattered across the field and out into the fog.
-  for (let tries = 0, n = 0; n < 70 && tries < 2000; tries++) {
+  for (let tries = 0, n = 0; n < 110 && tries < 3000; tries++) {
     const a = rnd() * Math.PI * 2;
-    const d = 15 + rnd() ** 0.8 * 150;
+    const d = CAMP_R + 7 + rnd() ** 0.8 * 175;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (!free(x, z, 3)) continue;
+    if (!free(x, z, 3) || !offRoad(x, z, 2)) continue;
     const s = 0.8 + rnd() * 0.8;
     const tree = rnd() < 0.55;
     props.push({ kind: tree ? "tree" : "rock", x, z, rot: rnd() * Math.PI * 2, s });
     obstacles.push({ x, z, r: tree ? 0.35 * s : 1.1 * s, h: tree ? 7 * s : 1.3 * s });
     n++;
   }
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 40; i++) {
     const a = rnd() * Math.PI * 2;
-    const d = 12 + rnd() * 30;
+    const d = CAMP_R + 4 + rnd() * 55;
     const x = Math.cos(a) * d;
     const z = Math.sin(a) * d;
-    if (!free(x, z, 0.6)) continue;
+    if (!free(x, z, 0.6) || !offRoad(x, z, 0.5)) continue;
     props.push({ kind: "post", x, z, rot: rnd() * 0.6 - 0.3, s: 0.8 + rnd() * 0.5 });
     obstacles.push({ x, z, r: 0.18, h: 1.4 });
   }
-  for (let i = 0; i < 520; i++) {
+  for (let i = 0; i < 640; i++) {
     const a = rnd() * Math.PI * 2;
-    const d = 3 + rnd() ** 0.7 * 170;
-    props.push({ kind: "tuft", x: Math.cos(a) * d, z: Math.sin(a) * d, rot: rnd() * Math.PI, s: 0.6 + rnd() * 0.9 });
+    const d = 3 + rnd() ** 0.7 * 180;
+    const x = Math.cos(a) * d;
+    const z = Math.sin(a) * d;
+    if (!offRoad(x, z, -0.5)) continue;
+    props.push({ kind: "tuft", x, z, rot: rnd() * Math.PI, s: 0.6 + rnd() * 0.9 });
   }
   return { props, obstacles };
 }
 
 export const MAP = buildMap();
 
+// The obstacles are bucketed into a grid so a walker only checks the few near it.
+// Each cell lists every obstacle within GRID_PAD of it, which covers the widest walker.
+const GRID_CELL = 4;
+const GRID_R = 200;
+const GRID_N = (GRID_R * 2) / GRID_CELL;
+const GRID_PAD = 1.2;
+const GRID: Obstacle[][] = (() => {
+  const g: Obstacle[][] = Array.from({ length: GRID_N * GRID_N }, () => []);
+  for (const o of MAP.obstacles) {
+    const r = o.r + GRID_PAD;
+    const i0 = Math.max(0, Math.floor((o.x - r + GRID_R) / GRID_CELL));
+    const i1 = Math.min(GRID_N - 1, Math.floor((o.x + r + GRID_R) / GRID_CELL));
+    const j0 = Math.max(0, Math.floor((o.z - r + GRID_R) / GRID_CELL));
+    const j1 = Math.min(GRID_N - 1, Math.floor((o.z + r + GRID_R) / GRID_CELL));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) g[j * GRID_N + i].push(o);
+  }
+  return g;
+})();
+const NONE: Obstacle[] = [];
+
+/** Obstacles that may touch a circle of radius up to GRID_PAD at (x, z). */
+export function obstaclesAt(x: number, z: number): Obstacle[] {
+  const i = Math.floor((x + GRID_R) / GRID_CELL);
+  const j = Math.floor((z + GRID_R) / GRID_CELL);
+  if (i < 0 || j < 0 || i >= GRID_N || j >= GRID_N) return NONE;
+  return GRID[j * GRID_N + i];
+}
+
 /** Push a circle out of the obstacles. */
 export function resolve(p: { x: number; z: number }, r: number): void {
-  for (const o of MAP.obstacles) {
+  for (const o of obstaclesAt(p.x, p.z)) {
     const dx = p.x - o.x;
     const dz = p.z - o.z;
     const min = o.r + r;
@@ -566,7 +709,7 @@ export function resolve(p: { x: number; z: number }, r: number): void {
 
 /** Whether a point is inside an obstacle (grenades stop there). */
 export function insideObstacle(x: number, y: number, z: number): boolean {
-  for (const o of MAP.obstacles) {
+  for (const o of obstaclesAt(x, z)) {
     if (y < o.h && (x - o.x) ** 2 + (z - o.z) ** 2 < o.r * o.r) return true;
   }
   return false;
@@ -577,10 +720,14 @@ export function rayObstacles(ox: number, oy: number, oz: number, dx: number, dy:
   let best = max;
   const a = dx * dx + dz * dz;
   if (a < 1e-8) return best;
+  // Cheap reject: obstacles behind the shooter or further than the ray reaches.
+  const reach = max + 2;
   for (const o of MAP.obstacles) {
     const fx = ox - o.x;
     const fz = oz - o.z;
+    if (Math.abs(fx) > reach || Math.abs(fz) > reach) continue;
     const b = fx * dx + fz * dz;
+    if (b > o.r) continue;
     const c = fx * fx + fz * fz - o.r * o.r;
     const disc = b * b - a * c;
     if (disc < 0) continue;

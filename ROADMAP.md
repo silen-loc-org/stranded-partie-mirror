@@ -6,26 +6,15 @@ Planned work. Each item has a goal and a list of smaller tasks. Tick them off as
 
 Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for every item. The relay has no game logic, and the host runs the world in `sim.ts`. Anything the horde can touch (walls, barriers, machines, totems) is host state. It goes out in the snapshot or as its own event in `wire.ts`, and anything that should outlast a stand is saved in shared room state.
 
-Suggested order. Bigger map and stations first, because the base, the tree and the roles all build on them:
+Suggested order. Stations first, because the base, the tree and the roles all build on them:
 
-1. [Bigger map](#bigger-map)
-2. [Stations and interaction prompts](#stations-and-interaction-prompts)
-3. [Sky turns only during a wave](#sky-turns-only-during-a-wave)
-4. [Upgrade tree](#upgrade-tree)
-5. [Base building](#base-building)
-6. [More zombie types](#more-zombie-types)
-7. [Roles](#roles)
-8. [More detail](#more-detail)
-
-### Bigger map
-
-Today the horde spawns 100 to 120 m out and the camp is a small sandbag ring around the stall. The field should feel much more open, so that a bigger base and long-range play make sense.
-
-- [ ] Grow the play area (standing stones ring, spawn distance, fog distance) and retune walk times so waves don't drag.
-- [ ] Make the camp footprint bigger, with room for the base build plots and the separate stations.
-- [ ] Add landmarks between the camp and the stones (ruins, tree lines, a ditch, a road) so players can tell directions apart, and so the zombie flow field has terrain to route around.
-- [ ] Check that the flow field, radar scale and burrower/surge spawn rings still work at the new size.
-- [ ] Measure fps with `--players` before and after, since there is more scenery to draw.
+1. [Stations and interaction prompts](#stations-and-interaction-prompts)
+2. [Sky turns only during a wave](#sky-turns-only-during-a-wave)
+3. [Upgrade tree](#upgrade-tree)
+4. [Base building](#base-building)
+5. [More zombie types](#more-zombie-types)
+6. [Roles](#roles)
+7. [More detail](#more-detail)
 
 ### Stations and interaction prompts
 

@@ -3336,3 +3336,116 @@ body[data-view="game"] .toast.show {
 .hz-warn {
   color: #ff8a6a;
 }
+
+/* Pale Horde: roles at the muster board, and the ability on F. */
+.hz-roles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.hz-role-card {
+  border-top: 2px solid var(--c);
+}
+
+.hz-role-card.mine {
+  border-color: var(--c);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--c) 30%, transparent);
+}
+
+.hz-role-card.locked {
+  border-style: dashed;
+}
+
+.hz-role-card.locked > * {
+  opacity: 0.55;
+}
+
+.hz-role-card .hz-glyph {
+  color: var(--c);
+}
+
+.hz-role-card ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+  color: var(--hz-cream);
+  display: grid;
+  gap: 3px;
+}
+
+.hz-gear {
+  display: grid;
+  gap: 4px;
+}
+
+.hz-gear-opt {
+  display: grid;
+  justify-content: stretch;
+  justify-items: start;
+  gap: 1px;
+  text-align: left;
+  padding: 5px 8px;
+  background: rgba(255, 240, 225, 0.03);
+  border: 1px solid var(--hz-line);
+  color: var(--hz-cream);
+  font: inherit;
+  cursor: pointer;
+}
+
+.hz-gear-opt b {
+  font-size: 12px;
+  color: var(--c);
+}
+
+.hz-gear-opt small {
+  font-size: 11px;
+  color: var(--hz-dim);
+}
+
+.hz-gear-opt.on {
+  border-color: var(--c);
+  background: color-mix(in srgb, var(--c) 12%, transparent);
+}
+
+.hz-gear-opt:disabled {
+  cursor: default;
+}
+
+.hz-role {
+  margin-right: 4px;
+}
+
+.hz-ability {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--hz-dim);
+  min-width: 150px;
+  justify-content: flex-end;
+}
+
+.hz-ab-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--c);
+  background: conic-gradient(color-mix(in srgb, var(--c) 35%, transparent) var(--p), rgba(20, 12, 24, 0.7) 0);
+  border: 1px solid var(--hz-line);
+}
+
+.hz-ab-glyph.ready {
+  border-color: var(--c);
+  background: color-mix(in srgb, var(--c) 25%, rgba(20, 12, 24, 0.7));
+}
+
+.hz-ability kbd {
+  font-size: 10px;
+}
+
+.hz-ab-text {
+  color: var(--hz-cream);
+}

@@ -40,6 +40,8 @@ export const enum Station {
   Supply = 2,
   /** Wind it to call the next wave. */
   Clock = 3,
+  /** Pick a role. */
+  Muster = 4,
 }
 
 export interface StationDef {
@@ -69,6 +71,7 @@ export const STATIONS: StationDef[] = [
   station(Station.Bench, "Upgrade bench", "Upgrades", -D, 6.4, 2.7, 2.6),
   station(Station.Supply, "Supply tent", "Supplies", 3 * D, 6.4, 2.8, 2.7),
   station(Station.Clock, "Wave clock", "Wind the clock", D, 6.4, 2.4, 5.2),
+  station(Station.Muster, "Muster board", "Roles", 1.5 * D, 5.6, 2.2, 2.6),
 ];
 
 /** A point in a station's own frame (x right, z toward the fire) in the world. */
@@ -77,6 +80,107 @@ export function stationPoint(st: StationDef, lx: number, ly: number, lz: number)
   const s = Math.sin(st.rot);
   return [st.x + lx * c + lz * s, ly, st.z - lx * s + lz * c];
 }
+
+// ---- roles ---------------------------------------------------------------------
+//
+// Each player picks a role at the muster board, between waves. The choice is
+// kept per player in room state; the roles past the first open for the whole
+// room once it has held enough waves. Each role has passives and one ability
+// on F with a cooldown. Totems and machines are host state, like barricades.
+
+export const enum Role {
+  Specialist = 0,
+  Witch = 1,
+  Engineer = 2,
+}
+
+/** What a witch plants or an engineer builds with F. */
+export const enum Gear {
+  /** Witch: heals players near it. */
+  Mending = 0,
+  /** Witch: slows zombies near it. */
+  Binding = 1,
+  /** Witch: players near it hit harder. */
+  War = 2,
+  /** Engineer: a gun on a tripod. */
+  Turret = 3,
+  /** Engineer: burns what walks over it. */
+  Flame = 4,
+  /** Engineer: arcs to the zombies around it. */
+  Tesla = 5,
+}
+
+export interface RoleDef {
+  id: Role;
+  name: string;
+  glyph: string;
+  color: string;
+  blurb: string;
+  /** The passives, one line each. */
+  perks: string[];
+  ability: string;
+  /** Seconds between uses of F. */
+  cooldown: number;
+  /** Waves the room must have held (in its best stand) before anyone can take it. */
+  unlock: number;
+  /** What F can put down, for roles that choose. */
+  gear: Gear[];
+}
+
+export const ROLES: RoleDef[] = [
+  {
+    id: Role.Specialist, name: "Weapon specialist", glyph: "✦", color: "#ff9a5a", unlock: 0, cooldown: 45, gear: [],
+    blurb: "Knows every gun in the armory.",
+    perks: ["+15% damage with every weapon", "Reloads 20% faster"],
+    ability: "Overdrive: for 8 seconds, fire 50% faster and never reload.",
+  },
+  {
+    id: Role.Witch, name: "Witch", glyph: "☾", color: "#c9a0ff", unlock: 5, cooldown: 30, gear: [Gear.Mending, Gear.Binding, Gear.War],
+    blurb: "Keeps the living on their feet.",
+    perks: ["Teammates within 8 m heal 3 hp a second", "Gets back up 25% sooner with Rally"],
+    ability: "Plant a totem for 20 seconds: mending, binding or war.",
+  },
+  {
+    id: Role.Engineer, name: "Engineer", glyph: "⚙", color: "#7ecbff", unlock: 8, cooldown: 40, gear: [Gear.Turret, Gear.Flame, Gear.Tesla],
+    blurb: "Builds and mends.",
+    perks: ["Mends barricades two and a half times faster", "Machines last 45 seconds"],
+    ability: "Build a machine where you stand: a turret, a flame trap or a tesla coil.",
+  },
+];
+
+export interface GearDef {
+  id: Gear;
+  name: string;
+  blurb: string;
+  color: string;
+  /** Seconds it stands. */
+  life: number;
+  /** How far it reaches. */
+  r: number;
+}
+
+export const GEAR: GearDef[] = [
+  { id: Gear.Mending, name: "Mending totem", blurb: "Players within 6 m heal 8 hp a second.", color: "#9fe07a", life: 20, r: 6 },
+  { id: Gear.Binding, name: "Binding totem", blurb: "Zombies within 7 m walk at half speed.", color: "#b48cff", life: 20, r: 7 },
+  { id: Gear.War, name: "War totem", blurb: "Players within 6 m deal 35% more damage.", color: "#ff7a5a", life: 20, r: 6 },
+  { id: Gear.Turret, name: "Turret", blurb: "Shoots the nearest zombie within 30 m, five times a second.", color: "#c9a45c", life: 45, r: 30 },
+  { id: Gear.Flame, name: "Flame trap", blurb: "Burns every zombie within 2.5 m.", color: "#ff9a3d", life: 45, r: 2.5 },
+  { id: Gear.Tesla, name: "Tesla coil", blurb: "Arcs to four zombies within 8 m every second.", color: "#9fd8ff", life: 45, r: 8 },
+];
+
+/** Whether the room has opened a role: its best stand held enough waves. */
+export const roleOpen = (role: Role, best: number): boolean => best >= (ROLES[role]?.unlock ?? Infinity);
+
+/** Specialist passives. */
+export const SPEC_DAMAGE = 1.15;
+export const SPEC_RELOAD = 0.8;
+export const OVERDRIVE_MS = 8000;
+/** Witch: the aura that heals teammates nearby. */
+export const WITCH_AURA = 8;
+export const WITCH_HEAL = 3;
+/** Machine damage, scaled to the wave so they stay useful: per turret shot, per flame second, per tesla arc. */
+export const gearDamage = (g: Gear, wave: number): number =>
+  (g === Gear.Turret ? 9 : g === Gear.Flame ? 40 : g === Gear.Tesla ? 30 : 0) * hpScale(Math.max(1, wave));
 
 // ---- weapons -------------------------------------------------------------------
 
@@ -796,6 +900,7 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
       obstacles.push({ x, z, r: 0.65, h: 1.1 });
     }
     else if (st.id === Station.Supply) obstacles.push({ x: st.x, z: st.z, r: 1.35, h: 2.0 });
+    else if (st.id === Station.Muster) obstacles.push({ x: st.x, z: st.z, r: 0.45, h: 2.4 });
     else obstacles.push({ x: st.x, z: st.z, r: 0.95, h: 5.5 });
   }
   // A broken ring of sandbags with four gaps, one toward each point of the compass.

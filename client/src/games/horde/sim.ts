@@ -7,14 +7,14 @@
 // progress (kills, ash, best wave, victory) is kept in shared room state.
 
 import {
-  ATTACK_CD, ATTACK_WINDUP, BASE, Branch, RAM_GATE, SCREAM_MUL, SCREAM_R, SPIT_RANGE, SPLASH_R, armoured, BOUND_R, CAMP_R, GATES, NEST, STRAY_PAY, WALL_R, gateBuilt, gateDist, gateHp, setBase, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
+  ATTACK_CD, ATTACK_WINDUP, BASE, Branch, GEAR, Gear, gearDamage, RAM_GATE, SCREAM_MUL, SCREAM_R, SPIT_RANGE, SPLASH_R, armoured, BOUND_R, CAMP_R, GATES, NEST, STRAY_PAY, WALL_R, gateBuilt, gateDist, gateHp, setBase, type Obstacle, COMBO_MS, COUNTDOWN_S, FAR_DIST, FAR_SPEED, GOAL, Item, OVER_S, PICKUP_LIFE,
   PLAYER_R, POWERS, Power, REACH, SENTRY_MS, SENTRY_RANGE, SPAWN_R0, SPAWN_R1, START_POOL, SUPPLIES,
   UPGRADE_SLOTS, Up, WEAPONS, heavyMul, rallyS, scavengerMul, servoMul, unlocked, upgradeOf, ZKind, ZOMBIES, ashGain, ashMul, blastFrac, blastRadius, bountyMul, cashScale,
   comboMul, damageMul, handsMul, hpScale, legionMul, maxAlive, obstaclesAt, pickKind, resolve, rollPower, sentryPos, waveBonus,
   waveSize, worthAt,
 } from "./data";
 import {
-  NOBODY, Phase, type RepairMsg, encodeAttack, encodeSpit, encodeSurge, encodeBlast, encodeBought, encodeKill, encodeMortar, encodePicked, encodeSentry,
+  NOBODY, Phase, type GearSnap, type PlaceMsg, type RepairMsg, type RoleMsg, encodeAttack, encodeSpit, encodeZap, encodeSurge, encodeBlast, encodeBought, encodeKill, encodeMortar, encodePicked, encodeSentry,
   encodeSnap, encodeWin, encodeWipe, type BuyMsg, type SnapMsg,
 } from "./wire";
 
@@ -68,6 +68,8 @@ export interface Saved {
   v?: number;
   /** Weapons each player has bought, by uid. */
   arms?: Record<string, number[]>;
+  /** Each player's role and chosen totem or machine, by uid. */
+  roles?: Record<string, [number, number]>;
 }
 
 export interface HostIO {
@@ -410,8 +412,68 @@ export class Director {
       if (typeof s.pool === "number" && s.pool >= 0) this.pool = s.pool;
       if (Array.isArray(s.upgrades)) this.upgrades = migrateUpgrades(s.upgrades, s.v);
       if (s.arms && typeof s.arms === "object") this.arms = { ...s.arms };
+      if (s.roles && typeof s.roles === "object") this.roles = { ...s.roles };
     }
     this.syncBase();
+  }
+
+  /** Each player's role and gear, by uid. */
+  roles: Record<string, [number, number]> = {};
+  /** Totems and machines standing. */
+  gear: { id: number; kind: Gear; owner: number; x: number; z: number; until: number; next: number }[] = [];
+  private nextGear = 0;
+
+  /** Someone took a role at the muster board. Roles only change between waves. */
+  setRole(m: RoleMsg): void {
+    if (!m.uid || this.phase === Phase.Wave || m.role > 2 || m.gear > 5) return;
+    this.roles[m.uid] = [m.role, m.gear];
+    this.dirty = true;
+  }
+
+  /** A witch planted a totem or an engineer built a machine. Each player has one standing at a time. */
+  place(m: PlaceMsg, from: number): void {
+    const def = GEAR[m.kind];
+    if (!def || this.phase === Phase.Over || Math.hypot(m.x, m.z) > BOUND_R) return;
+    const now = this.io.now();
+    this.gear = this.gear.filter((g) => g.owner !== from);
+    this.nextGear = (this.nextGear + 1) % 150;
+    this.gear.push({ id: this.nextGear, kind: m.kind as Gear, owner: from, x: m.x, z: m.z, until: now + def.life * 1000, next: now });
+  }
+
+  /** Turrets shoot, flame traps burn, tesla coils arc. Totems only matter to movement and to the clients. */
+  private runGear(now: number, dt: number): void {
+    if (!this.gear.length) return;
+    this.gear = this.gear.filter((g) => g.until > now);
+    for (const g of this.gear) {
+      const def = GEAR[g.kind];
+      if (g.kind === Gear.Flame) {
+        const dmg = gearDamage(Gear.Flame, this.wave) * dt;
+        for (const z of [...this.zombies]) {
+          if (Math.abs(z.x - g.x) < def.r && Math.abs(z.z - g.z) < def.r && Math.hypot(z.x - g.x, z.z - g.z) < def.r) this.hit(z.id, dmg, false, g.owner, W_SENTRY);
+        }
+        continue;
+      }
+      if ((g.kind !== Gear.Turret && g.kind !== Gear.Tesla) || now < g.next) continue;
+      const near = this.zombies
+        .map((z) => ({ z, d: Math.hypot(z.x - g.x, z.z - g.z) }))
+        .filter((e) => e.d < def.r && !e.z.stray)
+        .sort((a, b) => a.d - b.d);
+      if (!near.length) continue;
+      if (g.kind === Gear.Turret) {
+        g.next = now + 200;
+        const z = near[0].z;
+        this.io.broadcast(encodeSentry({ i: 100 + g.id, x: z.x, y: 1.2 * ZOMBIES[z.kind].size, z: z.z }));
+        this.hit(z.id, gearDamage(Gear.Turret, this.wave), false, g.owner, W_SENTRY);
+      } else {
+        g.next = now + 1000;
+        const segs: number[][] = [];
+        for (const { z } of near.slice(0, 4)) {
+          segs.push([g.x, 2.1, g.z, z.x, 1.2 * ZOMBIES[z.kind].size, z.z]);
+          this.hit(z.id, gearDamage(Gear.Tesla, this.wave), false, g.owner, W_SENTRY);
+        }
+        this.io.broadcast(encodeZap({ segs }));
+      }
+    }
   }
 
   /** Barricade health, 0..1, per gate. Unbuilt gates stay at 1 so they are whole when built. */
@@ -451,6 +513,8 @@ export class Director {
     this.pool = s.pool;
     this.upgrades = Array.from({ length: UPGRADE_SLOTS }, (_, i) => s.upgrades[i] ?? 0);
     this.gates = GATES.map((_, i) => s.gates[i] ?? 1);
+    this.best = Math.max(this.best, s.best);
+    this.gear = s.gear.map((g) => ({ id: g.id, kind: g.kind as Gear, owner: g.owner, x: g.x, z: g.z, until: now + g.left * 1000, next: now }));
     this.syncBase();
     this.total = Math.max(this.total, s.total);
     this.ash = Math.max(this.ash, s.ash);
@@ -672,6 +736,7 @@ export class Director {
 
     this.move(now, dt, alive);
     this.landSpits(now, alive);
+    this.runGear(now, dt);
 
     for (let i = this.mortars.length - 1; i >= 0; i--) {
       const m = this.mortars[i];
@@ -938,6 +1003,7 @@ export class Director {
     const speedScale = Math.min(1.35, 1 + 0.02 * (this.wave - 1));
     const zs = this.zombies;
     const screamers = zs.filter((z) => z.kind === ZKind.Screamer);
+    const binding = this.gear.filter((g) => g.kind === Gear.Binding);
     for (const z of zs) {
       const def = ZOMBIES[z.kind];
       const kind = z.kind;
@@ -1046,6 +1112,7 @@ export class Director {
             if (Math.abs(s.x - z.x) < SCREAM_R && Math.abs(s.z - z.z) < SCREAM_R && Math.hypot(s.x - z.x, s.z - z.z) < SCREAM_R) hurry = SCREAM_MUL;
           }
         }
+        for (const b of binding) if (Math.hypot(b.x - z.x, b.z - z.z) < GEAR[Gear.Binding].r) hurry *= 0.5;
         const sp = Math.min(fine ? FINE.cell * 0.6 : COARSE.cell * 0.6, def.speed * speedScale * far * hurry * dt);
         // Weave a little so packs spread out on the way in.
         const weave = Math.sin(now / 900 + z.wobble) * (best > 12 ? 0.45 : 0.1);
@@ -1131,6 +1198,7 @@ export class Director {
     this.blasts = [];
     this.pickups = [];
     this.buffs = [0, 0, 0];
+    this.gear = [];
     this.toSpawn = 0;
     this.runKills = 0;
     this.phase = Phase.Break;
@@ -1145,7 +1213,7 @@ export class Director {
     this.dirty = false;
     this.io.save({
       total: this.total, ash: this.ash, best: this.best, won: this.won,
-      pool: Math.floor(this.pool), upgrades: [...this.upgrades], arms: this.arms, v: 2,
+      pool: Math.floor(this.pool), upgrades: [...this.upgrades], arms: this.arms, roles: this.roles, v: 2,
     });
   }
 
@@ -1158,7 +1226,9 @@ export class Director {
     return {
       t: now, run: this.run, phase: this.phase, wave: this.wave, phaseEnd: this.phaseEnd, pool: this.pool,
       left: this.toSpawn + this.zombies.length, total: this.total, ash: this.ash, won: this.won, buffs: this.buffs,
-      upgrades: this.upgrades, gates: this.gates, pickups: this.pickups.map((p) => ({ id: p.id, kind: p.kind, x: p.x, z: p.z })),
+      upgrades: this.upgrades, gates: this.gates, best: this.best,
+      gear: this.gear.map((g): GearSnap => ({ id: g.id, kind: g.kind, owner: g.owner, x: g.x, z: g.z, left: (g.until - now) / 1000 })),
+      pickups: this.pickups.map((p) => ({ id: p.id, kind: p.kind, x: p.x, z: p.z })),
       zombies: this.zombies.map((z) => ({
         id: z.id, kind: z.kind, x: z.x, z: z.z, yaw: z.yaw, hp: z.hp / z.maxHp, attacking: z.swingAt > 0 || now - z.lastSwing < 250,
       })),

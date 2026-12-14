@@ -31,6 +31,9 @@ export const enum Msg {
   Next = 20,
   Repair = 21,
   Spit = 22,
+  Role = 23,
+  Place = 24,
+  Zap = 25,
 }
 
 export const enum PFlag {
@@ -66,6 +69,8 @@ export interface StateMsg {
   weapon: number;
   flags: number;
   kills: number;
+  /** The player's role (see `Role` in data.ts). */
+  role: number;
 }
 
 export interface ShotMsg {
@@ -105,6 +110,16 @@ export interface PickupSnap {
   z: number;
 }
 
+export interface GearSnap {
+  id: number;
+  kind: number;
+  owner: number;
+  x: number;
+  z: number;
+  /** Seconds it has left. */
+  left: number;
+}
+
 export interface SnapMsg {
   t: number;
   run: number;
@@ -122,6 +137,10 @@ export interface SnapMsg {
   upgrades: number[];
   /** Barricade health per gate, 0..1. */
   gates: number[];
+  /** Waves held in the room's best stand (opens roles). */
+  best: number;
+  /** Totems and machines standing. */
+  gear: GearSnap[];
   pickups: PickupSnap[];
   zombies: ZSnap[];
 }
@@ -240,7 +259,10 @@ export type Decoded =
   | { type: Msg.Surge; m: { n: number } }
   | { type: Msg.Next; m: NextMsg }
   | { type: Msg.Repair; m: RepairMsg }
-  | { type: Msg.Spit; m: SpitMsg };
+  | { type: Msg.Spit; m: SpitMsg }
+  | { type: Msg.Role; m: RoleMsg }
+  | { type: Msg.Place; m: PlaceMsg }
+  | { type: Msg.Zap; m: ArcMsg };
 
 const TAU = Math.PI * 2;
 const q16 = (v: number) => Math.max(-32767, Math.min(32767, Math.round(v * 40))) & 0xffff;
@@ -248,7 +270,7 @@ const s16 = (v: number) => (v > 32767 ? v - 65536 : v) / 40;
 
 export function encodeState(s: StateMsg): Uint8Array {
   return new Writer(52).u8(Msg.State).f64(s.t).f32(s.x).f32(s.y).f32(s.z).f32(s.yaw).f32(s.pitch)
-    .u16(Math.max(0, Math.ceil(s.hp))).u16(s.maxHp).u8(s.weapon).u8(s.flags).f64(s.kills).bytes();
+    .u16(Math.max(0, Math.ceil(s.hp))).u16(s.maxHp).u8(s.weapon).u8(s.flags).f64(s.kills).u8(s.role).bytes();
 }
 
 export function encodeShot(s: ShotMsg): Uint8Array {
@@ -270,6 +292,8 @@ export function encodeSnap(s: SnapMsg): Uint8Array {
   w.u8(s.gates.length);
   // A barricade with any health left never rounds down to broken.
   s.gates.forEach((g) => w.u8(g <= 0 ? 0 : Math.max(1, Math.round(Math.min(1, g) * 255))));
+  w.u16(s.best).u8(s.gear.length);
+  for (const g of s.gear) w.u8(g.id).u8(g.kind).u16(g.owner).u16(q16(g.x)).u16(q16(g.z)).u8(Math.max(0, Math.min(255, Math.ceil(g.left))));
   w.u8(s.pickups.length);
   for (const p of s.pickups) w.u16(p.id).u8(p.kind).u16(q16(p.x)).u16(q16(p.z));
   w.u16(s.zombies.length);
@@ -343,6 +367,35 @@ export interface NextMsg {
   name: string;
 }
 
+/** A player takes a role (and the totem or machine F puts down); the host keeps it in room state. */
+export interface RoleMsg {
+  uid: string;
+  role: number;
+  gear: number;
+}
+
+export function encodeRole(m: RoleMsg): Uint8Array {
+  return new Writer(40).u8(Msg.Role).str(m.uid).u8(m.role).u8(m.gear).bytes();
+}
+
+/** A witch plants a totem or an engineer builds a machine at (x, z). */
+export interface PlaceMsg {
+  kind: number;
+  x: number;
+  z: number;
+}
+
+export function encodePlace(m: PlaceMsg): Uint8Array {
+  return new Writer(8).u8(Msg.Place).u8(m.kind).u16(q16(m.x)).u16(q16(m.z)).bytes();
+}
+
+/** A tesla coil's arcs, drawn by everyone (the host's own too). */
+export function encodeZap(m: ArcMsg): Uint8Array {
+  const w = new Writer(4 + m.segs.length * 24).u8(Msg.Zap).u8(m.segs.length);
+  for (const s of m.segs) for (let i = 0; i < 6; i++) w.f32(s[i]);
+  return w.bytes();
+}
+
 /** A spitter lobs acid from (x0, z0); it lands at (x1, z1) after `ms`. */
 export interface SpitMsg {
   zid: number;
@@ -379,7 +432,7 @@ export function decode(data: Uint8Array): Decoded | null {
     const r = new Reader(data);
     switch (r.u8()) {
       case Msg.State:
-        return { type: Msg.State, m: { t: r.f64(), x: r.f32(), y: r.f32(), z: r.f32(), yaw: r.f32(), pitch: r.f32(), hp: r.u16(), maxHp: r.u16(), weapon: r.u8(), flags: r.u8(), kills: r.f64() } };
+        return { type: Msg.State, m: { t: r.f64(), x: r.f32(), y: r.f32(), z: r.f32(), yaw: r.f32(), pitch: r.f32(), hp: r.u16(), maxHp: r.u16(), weapon: r.u8(), flags: r.u8(), kills: r.f64(), role: r.u8() } };
       case Msg.Shot: {
         const weapon = r.u8();
         const t0 = r.f64();
@@ -406,6 +459,9 @@ export function decode(data: Uint8Array): Decoded | null {
         const upgrades = Array.from({ length: nu }, () => r.u8());
         const ng = r.u8();
         const gates = Array.from({ length: ng }, () => r.u8() / 255);
+        const best = r.u16();
+        const nGear = r.u8();
+        const gear = Array.from({ length: nGear }, () => ({ id: r.u8(), kind: r.u8(), owner: r.u16(), x: s16(r.u16()), z: s16(r.u16()), left: r.u8() }));
         const np = r.u8();
         const pickups = Array.from({ length: np }, () => ({ id: r.u16(), kind: r.u8(), x: s16(r.u16()), z: s16(r.u16()) }));
         const n = r.u16();
@@ -420,7 +476,7 @@ export function decode(data: Uint8Array): Decoded | null {
           const attacking = (r.u8() & 1) === 1;
           zombies.push({ id, kind, x, z, yaw, hp, attacking });
         }
-        return { type: Msg.Snap, m: { t, run, phase, wave, phaseEnd, pool, left, total, ash, won, buffs, upgrades, gates, pickups, zombies } };
+        return { type: Msg.Snap, m: { t, run, phase, wave, phaseEnd, pool, left, total, ash, won, buffs, upgrades, gates, best, gear, pickups, zombies } };
       }
       case Msg.Kill:
         return { type: Msg.Kill, m: { zid: r.u16(), killer: r.u16(), reward: r.f64(), worth: r.f64(), head: r.u8() === 1, weapon: r.u8(), combo: r.u16(), x: r.f32(), z: r.f32() } };
@@ -459,6 +515,15 @@ export function decode(data: Uint8Array): Decoded | null {
         return { type: Msg.Next, m: { uid: r.str(), name: r.str() } };
       case Msg.Repair:
         return { type: Msg.Repair, m: { gate: r.u8() } };
+      case Msg.Role:
+        return { type: Msg.Role, m: { uid: r.str(), role: r.u8(), gear: r.u8() } };
+      case Msg.Place:
+        return { type: Msg.Place, m: { kind: r.u8(), x: s16(r.u16()), z: s16(r.u16()) } };
+      case Msg.Zap: {
+        const n = Math.min(40, r.u8());
+        const segs = Array.from({ length: n }, () => [r.f32(), r.f32(), r.f32(), r.f32(), r.f32(), r.f32()]);
+        return { type: Msg.Zap, m: { segs } };
+      }
       case Msg.Spit:
         return { type: Msg.Spit, m: { zid: r.u16(), x0: s16(r.u16()), z0: s16(r.u16()), x1: s16(r.u16()), z1: s16(r.u16()), ms: r.u16() } };
     }

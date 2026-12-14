@@ -18,6 +18,7 @@ export const horde: GameModule = {
     ["WASD", "move"],
     ["R", "reload"],
     ["E", "use a station · hold to mend a barricade"],
+    ["F", "your role's ability"],
   ],
   mount(ctx) {
     if (!document.createElement("canvas").getContext("webgl2")) return unsupported(ctx.root, ctx.exit);

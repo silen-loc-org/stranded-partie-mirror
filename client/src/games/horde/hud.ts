@@ -4,7 +4,7 @@
 // screen and the controls.
 
 import {
-  BRANCHES, COMBO_MS, GOAL, Item, POWERS, STATIONS, SUPPLIES, Station, UPGRADES, Up, type Upgrade, WEAPONS, ashMul, comboMul, damageMul, fmt,
+  BRANCHES, COMBO_MS, GEAR, GOAL, Item, POWERS, ROLES, STATIONS, roleOpen, SUPPLIES, Station, UPGRADES, Up, type Upgrade, WEAPONS, ashMul, comboMul, damageMul, fmt,
   handsMul, money, unlocked,
 } from "./data";
 import { esc, type Game } from "./game";
@@ -18,6 +18,7 @@ const PANEL_BLURB: Partial<Record<Station, string>> = {
   [Station.Armory]: "Weapons are for whoever buys them and stay yours in this room. Every kill feeds one pool the whole camp shares, so whatever you buy comes out of everyone's money.",
   [Station.Bench]: "Upgrades are for the whole team and kept for good in this room, through every fallen stand. Talk it over: they come out of everyone's pool.",
   [Station.Supply]: "Supplies are used up at once and priced by the wave. A second wind brings back everyone who is down; a mortar strike shells the horde.",
+  [Station.Muster]: "Pick what you do for the camp. Each role has its own perks and an ability on F. Roles change between waves, and more open as the room holds deeper waves.",
 };
 
 export class Hud {
@@ -58,6 +59,9 @@ export class Hud {
   // Last text written to each element that changes often; the DOM is touched only on a change.
   private goalKey = "";
   private hpKey = "";
+  private abKey = "";
+  private abGlyph: HTMLElement;
+  private abText: HTMLElement;
   private ammoKey = "";
   private promptKey = "";
   private comboKey = "";
@@ -102,6 +106,7 @@ export class Hud {
       <div class="hz-feed"></div>
       <div class="hz-banner"><h2></h2><p></p></div>
       <div class="hz-vitals">
+        <div class="hz-ability"><span class="hz-ab-glyph"></span><kbd>F</kbd><span class="hz-ab-text"></span></div>
         <div class="hz-hp"><i></i></div>
         <span class="hz-hp-text"></span>
       </div>
@@ -146,12 +151,13 @@ export class Hud {
           <dt>WASD</dt><dd>Move · Shift sprints · Space jumps</dd>
           <dt>R / right button</dt><dd>Reload</dd>
           <dt>1–9 / wheel</dt><dd>Pick a weapon you own · Q swaps back</dd>
-          <dt>E</dt><dd>Use the station you stand at · E or Esc closes it again</dd>
+          <dt>E</dt><dd>Use the station you stand at · E or Esc closes it again · hold to mend a barricade</dd>
+          <dt>F</dt><dd>Your role's ability</dd>
           <dt>Enter</dt><dd>Chat</dd>
           <dt>M</dt><dd>Mute</dd>
         </dl>
         <p>The room wins at one billion kills. Deeper waves are tougher, but every body there counts for more of the billion and pays more.</p>
-        <p>The camp has four stations round the fire. The <b>armory</b> sells weapons, the <b>upgrade bench</b> team upgrades and the <b>supply tent</b> second winds and mortar strikes. Wind the <b>wave clock</b> to call the next wave.</p>
+        <p>The camp has stations round the fire. The <b>armory</b> sells weapons, the <b>upgrade bench</b> team upgrades and the base, and the <b>supply tent</b> second winds and mortar strikes. Pick a role at the <b>muster board</b>. Wind the <b>wave clock</b> to call the next wave.</p>
         <p>Kills pay into one shared pool. Anyone can spend it on weapons for themselves, on upgrades for the whole team, or on supplies. Upgrades like split shot, chain lightning, blast rounds and sentries stack up into chaos.</p>
         <p>Glowing power-ups drop from the horde: walk over them. Quick kills build a streak that pays more.</p>
         <p>When everyone is down the stand falls and the horde starts again from wave zero, but the room keeps the pool, every upgrade and every weapon. Each fall also leaves <b>ash</b>: +10% damage, money and kill worth, forever.</p>
@@ -168,6 +174,8 @@ export class Hud {
     this.banner = q(".hz-banner");
     this.hpBar = q(".hz-hp i");
     this.hpText = q(".hz-hp-text");
+    this.abGlyph = q(".hz-ab-glyph");
+    this.abText = q(".hz-ab-text");
     this.wname = q(".hz-wname");
     this.ammo = q(".hz-ammo");
     this.slots = q(".hz-slots");
@@ -207,10 +215,11 @@ export class Hud {
     sens.value = String(game.sens);
     sens.addEventListener("input", () => game.setSens(Number(sens.value)));
     this.shopBody.addEventListener("click", (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-buy],[data-equip]");
+      const b = (e.target as HTMLElement).closest<HTMLElement>("[data-buy],[data-equip],[data-role]");
       if (!b) return;
       game.audio.unlock();
       if (b.dataset.buy) game.buy(Number(b.dataset.buy));
+      else if (b.dataset.role) game.chooseRole(Number(b.dataset.role), b.dataset.gear ? Number(b.dataset.gear) : undefined);
       else game.equip(Number(b.dataset.equip), game.net.now());
     });
     this.shopBody.addEventListener("mouseover", (e) => {
@@ -367,6 +376,20 @@ export class Hud {
       this.hpKey = hpLabel;
       this.hpText.textContent = hpLabel;
     }
+    // The role's ability on F, with its cooldown.
+    const role = ROLES[game.role];
+    const left = game.abilityIn(now);
+    const od = now < game.overdriveUntil;
+    const abLabel = od ? "Overdrive!" : left > 0 ? `${Math.ceil(left)}s` : game.role === 0 ? "Overdrive" : GEAR[game.gearPick[game.role]]?.name ?? "";
+    const abKey = `${game.role}|${abLabel}|${Math.round((left / role.cooldown) * 40)}`;
+    if (abKey !== this.abKey) {
+      this.abKey = abKey;
+      this.abGlyph.textContent = role.glyph;
+      this.abGlyph.style.setProperty("--c", role.color);
+      this.abGlyph.style.setProperty("--p", `${Math.round((1 - left / role.cooldown) * 100)}%`);
+      this.abGlyph.classList.toggle("ready", left <= 0);
+      this.abText.textContent = abLabel;
+    }
     const g = game.gun;
     const wpn = game.weapon;
     const reloading = g.reloadEnd > now;
@@ -432,9 +455,9 @@ export class Hud {
     }
 
     const rows = [
-      { name: game.ctx.name, uid: game.ctx.uid, color: game.color, hp: me.hp, max, alive: me.alive, kills: me.kills, self: true },
+      { name: game.ctx.name, uid: game.ctx.uid, color: game.color, hp: me.hp, max, alive: me.alive, kills: me.kills, self: true, role: game.role as number },
       ...[...game.survivors.values()].filter((s) => net.peers.has(s.id)).map((s) => ({
-        name: s.name, uid: s.uid, color: s.color, hp: s.hp, max: s.maxHp, alive: (s.flags & PFlag.Alive) !== 0, kills: s.kills, self: false,
+        name: s.name, uid: s.uid, color: s.color, hp: s.hp, max: s.maxHp, alive: (s.flags & PFlag.Alive) !== 0, kills: s.kills, self: false, role: s.role,
       })),
     ].sort((a, b) => b.kills - a.kills);
     this.team.innerHTML =
@@ -442,7 +465,9 @@ export class Hud {
       rows.map((r) => {
         const spent = game.spent.get(r.uid)?.amount ?? 0;
         const hp = r.alive ? `<em><i style="width:${Math.max(0, Math.min(100, (r.hp / Math.max(1, r.max)) * 100))}%"></i></em>` : `<em class="down">down</em>`;
-        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${esc(r.name)}</td><td>${hp}</td><td title="zombies put down this stand">${fmt(r.kills)}</td><td title="spent from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
+        const rd = ROLES[r.role];
+        const glyph = rd ? `<b class="hz-role" style="color:${rd.color}" title="${esc(rd.name)}">${rd.glyph}</b>` : "";
+        return `<tr class="${r.self ? "self" : ""}"><td><i style="background:${r.color}"></i>${glyph}${esc(r.name)}</td><td>${hp}</td><td title="zombies put down this stand">${fmt(r.kills)}</td><td title="spent from the pool" class="hz-cash">${spent ? money(spent) : "–"}</td></tr>`;
       }).join("") +
       `</table>`;
     const best = [...game.records].sort((a, b) => b.wave - a.wave || b.kills - a.kills).slice(0, 4);
@@ -460,7 +485,7 @@ export class Hud {
     const w = game.world;
     const g = game.gun;
     const panel = game.panel;
-    const key = [panel, Math.round(w.pool), w.wave, w.phase, w.ash, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
+    const key = [panel, game.role, JSON.stringify(game.gearPick), w.best, Math.round(w.pool), w.wave, w.phase, w.ash, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
     if (key === this.shopKey) return;
     this.shopKey = key;
     this.shopPool.innerHTML = `<small>shared pool</small><b>${money(w.pool)}</b>`;
@@ -503,6 +528,8 @@ export class Hud {
       this.shopBody.innerHTML = `
         <section><h3>Weapons <small>for you, kept for good in this room · 1–9 switches anywhere</small></h3><div class="hz-grid">${weapons}</div></section>
         <div class="hz-shop-foot">${ledgerHtml}</div>`;
+    } else if (panel === Station.Muster) {
+      this.shopBody.innerHTML = `<section><h3>Roles <small>yours is kept in this room · F uses its ability</small></h3><div class="hz-roles">${this.roles()}</div></section>`;
     } else if (panel === Station.Bench) {
       this.shopBody.innerHTML = `
         <section><h3>Team upgrades <small>for everyone, kept for good in this room · a node opens once the ones above it have a level</small></h3>${upgrades}</section>
@@ -514,6 +541,35 @@ export class Hud {
           ${ledgerHtml}
         </div>`;
     }
+  }
+
+  /** The muster board's role cards. */
+  private roles(): string {
+    const game = this.game;
+    const w = game.world;
+    const wave = w.phase === Phase.Wave;
+    return ROLES.map((r) => {
+      const open = roleOpen(r.id, w.best);
+      const mine = game.role === r.id;
+      const gear = r.gear.length
+        ? `<div class="hz-gear">${r.gear.map((g) => {
+          const d = GEAR[g];
+          const on = (game.gearPick[r.id] ?? r.gear[0]) === g;
+          return `<button class="hz-gear-opt ${on ? "on" : ""}" style="--c:${d.color}" data-role="${r.id}" data-gear="${g}" ${!open || wave ? "disabled" : ""} title="${esc(d.blurb)}"><b>${esc(d.name)}</b><small>${esc(d.blurb)}</small></button>`;
+        }).join("")}</div>`
+        : "";
+      const action = !open
+        ? `<span class="hz-tag">opens when the room holds wave ${r.unlock} · best so far ${w.best}</span>`
+        : mine ? `<span class="hz-tag">your role</span>`
+        : `<button class="hz-btn" data-role="${r.id}" ${wave ? "disabled" : ""}>${wave ? "Between waves" : "Take this role"}</button>`;
+      return `<div class="hz-item hz-role-card ${mine ? "mine" : ""} ${open ? "" : "locked"}" style="--c:${r.color}">
+        <div class="hz-item-head"><span class="hz-glyph">${r.glyph}</span><b>${esc(r.name)}</b><small>F every ${r.cooldown}s</small></div>
+        <p>${esc(r.blurb)}</p>
+        <ul>${r.perks.map((p) => `<li>${esc(p)}</li>`).join("")}<li><b>F</b> · ${esc(r.ability)}</li></ul>
+        ${gear}
+        ${action}
+      </div>`;
+    }).join("");
   }
 
   /** The upgrade tree: one column per branch, nodes linked to the ones they need. */

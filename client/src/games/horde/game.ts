@@ -20,14 +20,15 @@ import {
   BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
   UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul, healDelay,
   hitSpheres, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
-  upgradeOf, worthAt, BASE, Branch, GAS_MS, GAS_R, armoured, gasDps, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
+  upgradeOf, worthAt, BASE, Branch, GAS_MS, GAS_R, armoured, gasDps, GEAR, Gear, OVERDRIVE_MS, ROLES, Role, SPEC_DAMAGE, SPEC_RELOAD,
+  WITCH_AURA, WITCH_HEAL, roleOpen, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
   type Gate, type StationDef, type Weapon,
 } from "./data";
 import { Hud } from "./hud";
 import { Director, type Saved, type Target } from "./sim";
 import { View } from "./view";
 import {
-  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodeNext, encodePick, encodeRepair,
+  HFlag, Msg, NOBODY, PFlag, Phase, decode, encodeArc, encodeBuy, encodeChat, encodeDown, encodeHit, encodeNext, encodePick, encodePlace, encodeRepair, encodeRole, type GearSnap,
   encodeShot, encodeState, type BoughtMsg, type KillMsg, type PickedMsg, type PickupSnap, type SnapMsg, type StateMsg,
   type ZSnap,
 } from "./wire";
@@ -70,6 +71,7 @@ export interface Survivor {
   weapon: number;
   flags: number;
   kills: number;
+  role: number;
   phase: number;
   muzzle: number;
 }
@@ -142,6 +144,10 @@ export interface World {
   upgrades: number[];
   /** Barricade health per gate, 0..1. */
   gates: number[];
+  /** Waves held in the room's best stand. */
+  best: number;
+  /** Totems and machines standing. */
+  gear: GearSnap[];
   pickups: PickupSnap[];
 }
 
@@ -208,7 +214,7 @@ export class Game {
   gun: Gun;
   world: World = {
     run: 0, phase: Phase.Break, wave: 0, phaseEnd: 0, pool: 0, left: 0, total: 0, ash: 0, won: false, buffs: [0, 0, 0],
-    upgrades: new Array(UPGRADE_SLOTS).fill(0), gates: GATES.map(() => 1), pickups: [],
+    upgrades: new Array(UPGRADE_SLOTS).fill(0), gates: GATES.map(() => 1), best: 0, gear: [], pickups: [],
   };
   /** Smoothed pool and kill count for the counters. */
   shownPool = 0;
@@ -219,7 +225,14 @@ export class Game {
   /** When the room put down its billionth zombie (0 = not yet), and who was there. */
   victory = { at: 0, names: "", seen: false };
   private picking = new Map<number, number>();
-  private sfxAt = { kill: 0, blast: 0, sentry: 0, burrow: 0, clank: 0 };
+  private sfxAt = { kill: 0, blast: 0, sentry: 0, burrow: 0, clank: 0, zap: 0 };
+  /** My role, the totem or machine I put down for each role, and when F is ready again. */
+  role: Role = Role.Specialist;
+  gearPick: Record<number, Gear> = { [Role.Witch]: Gear.Mending, [Role.Engineer]: Gear.Turret };
+  abilityAt = 0;
+  overdriveUntil = 0;
+  /** Where each turret last aimed. */
+  turretAim = new Map<number, number>();
   private syncedAt = 0;
   private bruteFeedWave = -1;
   zviews = new Map<number, ZView>();
@@ -358,8 +371,14 @@ export class Game {
     );
   }
 
-  /** Take back the weapons this player bought earlier in this room. */
+  /** Take back the weapons this player bought earlier in this room, and their role. */
   private restoreArms(): void {
+    const mine = (this.net.state.horde as Saved | undefined)?.roles?.[this.ctx.uid];
+    if (Array.isArray(mine)) {
+      const [role, gear] = mine;
+      if (ROLES[role]) this.role = role;
+      if (GEAR[gear]) this.gearPick[role] = gear;
+    }
     const saved = (this.net.state.horde as Saved | undefined)?.arms?.[this.ctx.uid];
     if (!Array.isArray(saved)) return;
     for (const id of saved) if (Number.isInteger(id) && id >= 0 && id < WEAPONS.length) this.gun.owned.add(id);
@@ -495,6 +514,19 @@ export class Game {
       case Msg.Sentry: {
         if (replay) break;
         const s = msg.m;
+        if (s.i >= 100) {
+          // An engineer's turret.
+          const g = this.world.gear.find((x) => x.id === s.i - 100);
+          if (g) {
+            this.turretAim.set(g.id, Math.atan2(s.x - g.x, -(s.z - g.z)));
+            this.view.tracer([g.x, 1.15, g.z], [s.x, s.y, s.z], WEAPONS[1]);
+            if (now - this.sfxAt.sentry > 70) {
+              this.sfxAt.sentry = now;
+              this.audio.play("smg", this.volumeAt(g.x, g.z) * 0.35);
+            }
+          }
+          break;
+        }
         const [sx, sz] = sentryPos(s.i);
         const v = this.sentries[s.i];
         if (v) {
@@ -511,6 +543,22 @@ export class Game {
       }
       case Msg.Pick:
         if (!replay && this.director) this.director.pick(msg.m.id, from, this.nameOf(from));
+        break;
+      case Msg.Role:
+        if (!replay && this.director) this.director.setRole(msg.m);
+        break;
+      case Msg.Place:
+        if (!replay && this.director) this.director.place(msg.m, from);
+        break;
+      case Msg.Zap:
+        if (!replay) {
+          this.view.arcs(msg.m.segs);
+          const sg = msg.m.segs[0];
+          if (sg && now - this.sfxAt.zap > 120) {
+            this.sfxAt.zap = now;
+            this.audio.play("rail", this.volumeAt(sg[0], sg[2]) * 0.3);
+          }
+        }
         break;
       case Msg.Picked:
         if (!replay) this.onPicked(msg.m);
@@ -609,7 +657,7 @@ export class Game {
       if (!peer) return;
       r = {
         id: from, name: peer.name, uid: peer.uid, color: colorFor(peer.uid), buf: [], x: s.x, y: s.y, z: s.z, yaw: s.yaw,
-        pitch: s.pitch, hp: s.hp, maxHp: s.maxHp, weapon: s.weapon, flags: s.flags, kills: s.kills, phase: 0, muzzle: 0,
+        pitch: s.pitch, hp: s.hp, maxHp: s.maxHp, weapon: s.weapon, flags: s.flags, kills: s.kills, role: s.role, phase: 0, muzzle: 0,
       };
       this.survivors.set(from, r);
     }
@@ -625,6 +673,7 @@ export class Game {
     r.weapon = s.weapon;
     r.flags = s.flags;
     r.kills = s.kills;
+    r.role = s.role;
   }
 
   private onSnap(s: SnapMsg): void {
@@ -648,6 +697,8 @@ export class Game {
       this.spent.clear();
       this.seenKinds.clear();
       this.gases = [];
+      this.abilityAt = 0;
+      this.overdriveUntil = 0;
       this.me.kills = 0;
       this.spawnMe();
       this.hud.announce(
@@ -691,7 +742,7 @@ export class Game {
     }
     Object.assign(w, {
       run, phase, wave, phaseEnd, pool, left, total: s.total, ash: s.ash, won: s.won || w.won, buffs: [...s.buffs],
-      upgrades: Array.from({ length: UPGRADE_SLOTS }, (_, i) => upgrades[i] ?? 0), gates, pickups: s.pickups,
+      upgrades: Array.from({ length: UPGRADE_SLOTS }, (_, i) => upgrades[i] ?? 0), gates, best: s.best, gear: s.gear, pickups: s.pickups,
     });
     setBase(w.upgrades);
     if (upgrades[Up.Vigor] > vigorBefore && this.me.alive) this.me.hp = Math.min(this.maxHp, this.me.hp + 25 * (upgrades[Up.Vigor] - vigorBefore));
@@ -735,7 +786,7 @@ export class Game {
 
   /** Whole seconds until Rally gets me up, or 0 when it won't. */
   rallyIn(now: number): number {
-    const rally = rallyS(this.world.upgrades[Up.Rally]);
+    const rally = rallyS(this.world.upgrades[Up.Rally]) * (this.role === Role.Witch ? 0.75 : 1);
     if (this.me.alive || !rally || this.world.phase !== Phase.Wave || !this.me.downAt) return 0;
     return Math.max(1, Math.ceil(rally - (now - this.me.downAt) / 1000));
   }
@@ -814,6 +865,83 @@ export class Game {
       },
     };
     return [foot, top];
+  }
+
+  /** Damage multiplier from my role and any war totem I stand by. */
+  private roleDamage(): number {
+    let k = this.role === Role.Specialist ? SPEC_DAMAGE : 1;
+    if (this.world.gear.some((g) => g.kind === Gear.War && Math.hypot(g.x - this.me.x, g.z - this.me.z) < GEAR[Gear.War].r)) k *= 1.35;
+    return k;
+  }
+
+  /** Healing per second at (x, z) from witches nearby (not yourself) and mending totems. */
+  private healAround(x: number, z: number): number {
+    let h = 0;
+    for (const s of this.survivors.values()) {
+      if (s.role === Role.Witch && s.flags & PFlag.Alive && this.net.peers.has(s.id) && Math.hypot(s.x - x, s.z - z) < WITCH_AURA) {
+        h += WITCH_HEAL;
+        break;
+      }
+    }
+    for (const g of this.world.gear) if (g.kind === Gear.Mending && Math.hypot(g.x - x, g.z - z) < GEAR[Gear.Mending].r) h += 8;
+    return h;
+  }
+
+  /** Seconds until F is ready (0 = ready). */
+  abilityIn(now: number): number {
+    return Math.max(0, (this.abilityAt - now) / 1000);
+  }
+
+  /** F: my role's ability. */
+  useAbility(now: number): void {
+    const m = this.me;
+    if (!this.synced || !m.alive || this.shopOpen || now < this.abilityAt) {
+      this.audio.play("deny");
+      return;
+    }
+    const def = ROLES[this.role];
+    this.abilityAt = now + def.cooldown * 1000;
+    if (this.role === Role.Specialist) {
+      this.overdriveUntil = now + OVERDRIVE_MS;
+      this.gun.reloadEnd = 0;
+      this.gun.ammo[this.gun.id] = this.weapon.mag;
+      this.hud.announce("Overdrive", "Fire faster, never reload, for 8 seconds");
+      this.audio.play("spin", 1);
+      return;
+    }
+    // Put it down a step ahead, on the ground.
+    const kind = this.gearPick[this.role] ?? def.gear[0];
+    const [fx, , fz] = this.forward();
+    const len = Math.hypot(fx, fz) || 1;
+    const at = { x: m.x + (fx / len) * 1.4, z: m.z + (fz / len) * 1.4 };
+    resolve(at, 0.4);
+    const msg = { kind, x: at.x, z: at.z };
+    if (this.director) this.director.place(msg, this.net.id);
+    else this.net.send(encodePlace(msg), { to: this.net.host });
+    this.view.dust(at.x, 0.3, at.z);
+    this.audio.play(this.role === Role.Witch ? "chime" : "reload", 0.7);
+    this.hud.feed(`You put down a <b style="color:${GEAR[kind].color}">${GEAR[kind].name}</b>`);
+  }
+
+  /** Take a role (and what F puts down) at the muster board. */
+  chooseRole(role: Role, gear?: Gear): void {
+    const def = ROLES[role];
+    if (!def || !this.synced) return;
+    if (this.world.phase === Phase.Wave || !roleOpen(role, this.world.best)) {
+      this.audio.play("deny");
+      return;
+    }
+    if (gear !== undefined && def.gear.includes(gear)) this.gearPick[role] = gear;
+    if (role !== this.role) {
+      this.role = role;
+      this.abilityAt = 0;
+      this.hud.feed(`You are now a <b style="color:${def.color}">${def.name}</b>`);
+    }
+    this.audio.play("till", 0.5);
+    const msg = { uid: this.ctx.uid, role, gear: this.gearPick[role] ?? 0 };
+    if (this.director) this.director.setRole(msg);
+    else this.net.send(encodeRole(msg), { to: this.net.host });
+    this.sendState(this.net.now());
   }
 
   /** When E last mended a barricade. */
@@ -927,6 +1055,7 @@ export class Game {
     if (this.gun.reloadEnd > now) flags |= PFlag.Reloading;
     this.net.send(encodeState({
       t: now, x: m.x, y: m.y, z: m.z, yaw: m.yaw, pitch: m.pitch, hp: m.hp, maxHp: this.maxHp, weapon: this.gun.id, flags, kills: m.kills,
+      role: this.role,
     }));
   }
 
@@ -999,9 +1128,9 @@ export class Game {
   reload(now: number): void {
     const g = this.gun;
     const w = this.weapon;
-    if (g.reloadEnd > now || g.ammo[g.id] >= w.mag || !this.me.alive || this.buff(1) > 0) return;
+    if (g.reloadEnd > now || g.ammo[g.id] >= w.mag || !this.me.alive || this.buff(1) > 0 || now < this.overdriveUntil) return;
     g.reloadStart = now;
-    g.reloadEnd = now + w.reload * handsMul(this.world.upgrades[Up.Hands]);
+    g.reloadEnd = now + w.reload * handsMul(this.world.upgrades[Up.Hands]) * (this.role === Role.Specialist ? SPEC_RELOAD : 1);
     g.spin = 0;
     this.audio.play("reload", 0.8);
   }
@@ -1016,7 +1145,7 @@ export class Game {
     if (!m.alive) {
       m.speed = 0;
       // Rally: during a wave, the downed get back up by themselves after a while.
-      const rally = rallyS(this.world.upgrades[Up.Rally]);
+      const rally = rallyS(this.world.upgrades[Up.Rally]) * (this.role === Role.Witch ? 0.75 : 1);
       if (rally && this.world.phase === Phase.Wave && m.downAt && now - m.downAt > rally * 1000) {
         m.alive = true;
         m.hp = this.maxHp * 0.4;
@@ -1090,6 +1219,9 @@ export class Game {
     if (m.grounded) m.bob += m.speed * dt * 1.35;
     const mend = this.world.upgrades[Up.Mending];
     if (now - m.lastHurt > healDelay(mend) * 1000) m.hp = Math.min(this.maxHp, m.hp + regen(this.world.upgrades[Up.Vigor]) * mendMul(mend) * dt);
+    // A witch nearby and mending totems heal even in the thick of it.
+    const extra = this.healAround(m.x, m.z);
+    if (extra) m.hp = Math.min(this.maxHp, m.hp + extra * dt);
     this.grabPickups(now);
     m.hp = Math.min(m.hp, this.maxHp);
 
@@ -1107,7 +1239,8 @@ export class Game {
     if (w.spin && g.spin < w.spin) return;
     if (!w.auto && g.latch) return;
     const frenzy = this.buff(1) > 0;
-    const interval = w.interval * handsMul(this.world.upgrades[Up.Hands]) * (frenzy ? 0.5 : 1);
+    const overdrive = now < this.overdriveUntil;
+    const interval = w.interval * handsMul(this.world.upgrades[Up.Hands]) * (frenzy ? 0.5 : overdrive ? 0.67 : 1);
     if (g.next < now - interval) g.next = now - interval;
     let shots = 0;
     while (g.next <= now && shots < 4) {
@@ -1117,7 +1250,7 @@ export class Game {
         this.reload(now);
         return;
       }
-      if (!frenzy) g.ammo[g.id]--;
+      if (!frenzy && !overdrive) g.ammo[g.id]--;
       g.next += interval;
       g.latch = true;
       this.shoot(w, now);
@@ -1192,7 +1325,7 @@ export class Game {
    */
   private strike(hits: Map<number, Strike>, z: ZView, base: number, flags: number, x: number, y: number, zz: number): void {
     const up = this.world.upgrades;
-    let dmg = base * damageMul(up[Up.Damage]) * ashMul(this.world.ash);
+    let dmg = base * damageMul(up[Up.Damage]) * ashMul(this.world.ash) * this.roleDamage();
     if (Math.random() < critChance(up[Up.Crit])) {
       dmg *= 4;
       flags |= HFlag.Crit;
@@ -1437,7 +1570,8 @@ export class Game {
     this.pruneZombies(live, now);
     this.applyWorld({
       run: d.run, phase: d.phase, wave: d.wave, phaseEnd: d.phaseEnd, pool: d.pool, left: d.toSpawn + d.zombies.length,
-      total: d.total, ash: d.ash, won: d.won, buffs: d.buffs, upgrades: d.upgrades, gates: d.gates, pickups: d.pickups,
+      total: d.total, ash: d.ash, won: d.won, buffs: d.buffs, upgrades: d.upgrades, gates: d.gates, best: d.best,
+      gear: d.gear.map((g) => ({ id: g.id, kind: g.kind, owner: g.owner, x: g.x, z: g.z, left: (g.until - now) / 1000 })), pickups: d.pickups,
     });
   }
 
@@ -1559,7 +1693,7 @@ export class Game {
     perf.mark(this.director ? "horde" : "interp");
     this.updateMe(dt, now);
     this.updateFocus();
-    if (this.focus?.hold && this.keys.has("KeyE") && !this.typing && now - this.repairAt > 320 && this.focus.prompt()?.ok) this.focus.act();
+    if (this.focus?.hold && this.keys.has("KeyE") && !this.typing && now - this.repairAt > (this.role === Role.Engineer ? 128 : 320) && this.focus.prompt()?.ok) this.focus.act();
     this.updateSurvivors(now, dt);
     this.updateGrenades(dt, now);
     this.updateShells(now);
@@ -1680,6 +1814,7 @@ export class Game {
       if (e.repeat) return;
       const now = this.net.now();
       if (e.code === "KeyE") this.interact();
+      else if (e.code === "KeyF") this.useAbility(now);
       else if (e.code === "Escape" && this.shopOpen) this.openPanel(null);
       else if (e.code === "KeyR") this.reload(now);
       else if (e.code === "KeyQ") this.equip(this.gun.last, now);

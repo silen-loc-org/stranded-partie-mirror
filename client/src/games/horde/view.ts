@@ -15,7 +15,7 @@ import {
 } from "../arcana3d/gl";
 import {
   BASE, BOUND_R, CAMP_R, DITCH, EYE, FOG, GATES, Kind, LANTERNS, MAP, NEST, POWERS, ROAD_W, RUINS, STAKES, STATIONS, STEP_H, Station,
-  GAS_R, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
+  GAS_R, GEAR, Gear, ROLES, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
@@ -970,6 +970,7 @@ export class View {
       if (st.id === Station.Armory) this.buildArmory(g, m);
       else if (st.id === Station.Bench) this.buildBench(g, m);
       else if (st.id === Station.Supply) this.buildSupply(g, m);
+      else if (st.id === Station.Muster) this.buildMuster(g, m);
       else this.buildClockTower(g, m);
     }
   }
@@ -1079,6 +1080,16 @@ export class View {
     for (const sx of [-0.28, 0.28]) g.box(at(lm, sx, h / 2 + 0.1, 0, 0.07, h + 0.3, 0.07), dark);
     for (let y = 0.35; y < h; y += 0.38) g.box(at(lm, 0, y, 0, 0.56, 0.05, 0.06), wood);
     return g;
+  }
+
+  /** The muster board: a notice board on two posts, pinned with the roles, under a little roof. */
+  private buildMuster(g: Geo, o: Mat4): void {
+    const dark = rgb("#4e3826");
+    for (const x of [-0.75, 0.75]) g.box(at(o, x, 1.1, 0, 0.12, 2.2, 0.12), dark);
+    g.box(at(o, 0, 1.45, 0.02, 1.6, 1.1, 0.06), rgb("#8a6e4e"));
+    g.box(at(rotateX(clone(o), -0.35), 0, 2.28, -0.12, 1.9, 0.06, 0.6), rgb("#5a4030"));
+    const notes: [number, number, string][] = [[-0.45, 1.65, "#ff9a5a"], [0, 1.6, "#c9a0ff"], [0.45, 1.66, "#7ecbff"], [-0.3, 1.2, "#f1e6c8"], [0.3, 1.18, "#f1e6c8"]];
+    for (const [x, y, c] of notes) g.box(at(rotateZ(translate(clone(o), x, y, 0.06), (x * 7) % 0.3 - 0.15), 0, 0, 0, 0.34, 0.4, 0.01), rgb(c), 0.15);
   }
 
   /** The armory: a counter under a striped awning, guns on the back wall. Local +z faces the fire. */
@@ -1571,6 +1582,7 @@ export class View {
     this.drawSentries(now);
     this.drawBarricades();
     this.drawHazards(now, dt);
+    this.drawGear(now, dt);
     this.drawPickups(now);
     if (me.alive) this.drawGun();
     for (const [x, z] of LANTERNS) {
@@ -2036,6 +2048,57 @@ export class View {
     }
   }
 
+  /** Witches' totems and engineers' machines. */
+  private drawGear(now: number, dt: number): void {
+    for (const g of this.game.world.gear) {
+      const def = GEAR[g.kind];
+      if (!def) continue;
+      const c = rgb(def.color);
+      const fade = Math.min(1, g.left / 3);
+      const o = translate(identity(), g.x, 0, g.z);
+      if (g.kind <= Gear.War) {
+        // A carved pole with a glowing head and a ring on the ground showing its reach.
+        this.push(at(o, 0, 0.7, 0, 0.16, 1.4, 0.16), rgb("#4a3a30"));
+        this.push(at(rotateY(clone(o), now / 900), 0, 1.25, 0, 0.32, 0.08, 0.32), shade(c, 0.6));
+        this.push(at(rotateY(clone(o), now / 600), 0, 1.55, 0, 0.22, 0.22, 0.22), c, 0.9);
+        this.glows.push({ x: g.x, y: 1.55, z: g.z, s: 0.7 + 0.15 * Math.sin(now / 200), c, a: 0.8 * fade });
+        this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.12 * fade, kind: 0, born: 0 });
+      } else if (g.kind === Gear.Turret) {
+        const metal = rgb("#3d4a52");
+        for (let k = 0; k < 3; k++) {
+          const leg = rotateX(rotateY(clone(o), (k * Math.PI * 2) / 3), -0.35);
+          this.push(at(leg, 0, 0.45, 0, 0.06, 0.95, 0.06), rgb("#2a2420"));
+        }
+        const head = rotateY(translate(clone(o), 0, 1.0, 0), -(this.game.turretAim.get(g.id) ?? 0));
+        this.push(at(head, 0, 0, 0, 0.34, 0.24, 0.46), metal);
+        this.push(at(head, 0, 0.02, -0.42, 0.07, 0.07, 0.5), rgb("#1f2427"));
+        this.push(at(head, 0, 0.16, 0.05, 0.36, 0.05, 0.3), c);
+      } else if (g.kind === Gear.Flame) {
+        this.push(at(o, 0, 0.06, 0, 1.1, 0.12, 1.1), rgb("#3a3230"));
+        for (let k = 0; k < 4; k++) {
+          const a = (k / 4) * Math.PI * 2 + 0.4;
+          this.push(at(o, Math.cos(a) * 0.4, 0.2, Math.sin(a) * 0.4, 0.1, 0.18, 0.1), rgb("#5a4a40"));
+        }
+        this.glows.push({ x: g.x, y: 0.4, z: g.z, s: 1.4, c, a: 0.5 * fade });
+        this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.16 * fade, kind: 0, born: 0 });
+        if (Math.random() < dt * 40) {
+          const a = Math.random() * Math.PI * 2;
+          const r = Math.random() * def.r;
+          this.emit({
+            x: g.x + Math.cos(a) * r, y: 0.1, z: g.z + Math.sin(a) * r, vx: 0, vy: 1.6 + Math.random(), vz: 0, life: 0.4 + Math.random() * 0.3,
+            size: 0.25 + Math.random() * 0.2, grow: -0.3, c: rgb(Math.random() < 0.5 ? "#ff8a3d" : "#ffc27a"), a: 0.9, kind: 0, add: true, drag: 0.5, grav: -0.5,
+          });
+        }
+      } else if (g.kind === Gear.Tesla) {
+        this.push(at(o, 0, 0.15, 0, 0.6, 0.3, 0.6), rgb("#3a3d45"));
+        this.push(at(o, 0, 1.0, 0, 0.16, 1.6, 0.16), rgb("#6a5a40"));
+        for (let k = 0; k < 4; k++) this.push(at(o, 0, 0.5 + k * 0.35, 0, 0.34, 0.06, 0.34), rgb("#c9a45c"));
+        this.push(at(o, 0, 2.05, 0, 0.3, 0.3, 0.3), c, 1);
+        this.glows.push({ x: g.x, y: 2.05, z: g.z, s: 0.8 + 0.3 * Math.random(), c, a: 0.9 * fade });
+      }
+    }
+  }
+
   /** Barricades in the gaps and gates: planks fall away as they are battered, splinters when broken. */
   private drawBarricades(): void {
     const w = this.game.world;
@@ -2188,7 +2251,8 @@ export class View {
       c.globalAlpha = Math.max(0.55, 1 - d / 120);
       c.font = `600 ${12 * k}px ui-rounded, system-ui, sans-serif`;
       c.fillStyle = "rgba(20,14,24,0.6)";
-      const label = alive ? r.name : `✚ ${r.name} is down`;
+      const role = ROLES[r.role];
+      const label = alive ? `${role ? role.glyph + " " : ""}${r.name}` : `✚ ${r.name} is down`;
       const tw = c.measureText(label).width + 10 * k;
       c.fillRect(p[0] - tw / 2, p[1] - 9 * k, tw, 16 * k);
       c.fillStyle = alive ? r.color : "#ff8a8a";

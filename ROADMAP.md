@@ -8,20 +8,7 @@ Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for ever
 
 Suggested order:
 
-1. [Roles](#roles)
-2. [More detail](#more-detail)
-
-### Roles
-
-Each player picks a role. Roles are unlocked over time.
-
-- [ ] Role system: role chosen at a station or before the stand, saved per player (`uid`) in room state, and unlocks shared by the room.
-- [ ] **Weapon specialist** (available from the start): bonuses to weapon damage, reload or ammo.
-- [ ] **Witch** (unlock later): heals teammates, places totems with area effects (slow zombies, heal nearby players, boost damage).
-- [ ] **Engineer** (unlock later): repairs barriers and gates faster, builds machines that fight zombies (turrets, flame traps, tesla coils).
-- [ ] Unlock conditions (best wave, ash, total kills, or bought in the tree).
-- [ ] Role abilities on a key with a cooldown, with HUD icons.
-- [ ] Show each player's role on their nameplate and on the scoreboard.
+1. [More detail](#more-detail)
 
 ### More detail
 

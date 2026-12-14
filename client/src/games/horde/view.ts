@@ -42,6 +42,8 @@ uniform vec3 uSun;
 uniform vec3 uLightDir;
 uniform float uFog;
 uniform float uTime;
+/** How far into the wave's dusk the sky has sunk, 0..1. */
+uniform float uDusk;
 uniform vec4 uL[${MAX_LIGHTS}];
 uniform vec3 uLC[${MAX_LIGHTS}];
 uniform int uNL;
@@ -51,7 +53,7 @@ vec3 fogCol(vec3 d) {
   vec2 a = normalize(d.xz + 1e-5);
   vec2 b = normalize(uSun.xz);
   float s = max(dot(a, b), 0.0);
-  return mix(FOG_A, FOG_B, pow(s, 3.0) * 0.85);
+  return mix(mix(FOG_A, FOG_B, pow(s, 3.0) * 0.85), vec3(0.52, 0.36, 0.46), uDusk * 0.3);
 }
 float fogF(vec3 p) {
   float d = length(p - uCam);
@@ -185,6 +187,8 @@ void main() {
 const SKY_FS = /* glsl */ `#version 300 es
 ${COMMON}
 uniform mat4 uInv;
+/** The sky's own clock: it runs only while a wave is on (see View.skyT). */
+uniform float uSky;
 in vec2 vP;
 out vec4 o;
 float ridge(float az, float freq, float seed) {
@@ -198,11 +202,13 @@ void main() {
   vec3 fc = fogCol(d);
   vec3 c = mix(fc, vec3(0.43, 0.33, 0.5), smoothstep(0.0, 0.3, e));
   c = mix(c, vec3(0.1, 0.11, 0.23), smoothstep(0.22, 0.9, e));
+  // As a wave wears on, the upper sky deepens toward night.
+  c = mix(c, c * vec3(0.72, 0.66, 0.92), uDusk * smoothstep(0.04, 0.5, e));
   float sd = max(dot(d, uSun), 0.0);
-  c += vec3(1.0, 0.6, 0.36) * pow(sd, 9.0) * 0.45 + vec3(1.0, 0.82, 0.6) * pow(sd, 80.0) * 0.55;
+  c += vec3(1.0, 0.6, 0.36) * pow(sd, 9.0) * (0.45 + 0.25 * uDusk) + vec3(1.0, 0.82, 0.6) * pow(sd, 80.0) * 0.55;
   // Streaks of cloud lit pink toward the sun.
   float az = atan(d.z, d.x);
-  float cl = fbm(vec2(cos(az), sin(az)) * 3.0 + vec2(e * 22.0, uTime * 0.003));
+  float cl = fbm(vec2(cos(az), sin(az)) * 3.0 + vec2(e * 22.0, uSky * 0.003));
   float band = smoothstep(0.06, 0.14, e) * (1.0 - smoothstep(0.24, 0.42, e));
   vec3 cloudC = mix(vec3(0.5, 0.36, 0.5), vec3(1.0, 0.72, 0.58), pow(sd, 2.5));
   c = mix(c, cloudC, smoothstep(0.55, 0.7, cl) * band * 0.7);
@@ -211,7 +217,7 @@ void main() {
   // Stars in the deepening blue.
   vec3 sp = floor(d * 260.0);
   float h = hash(sp.xy + sp.z * 17.0);
-  c += vec3(0.9, 0.9, 1.0) * step(0.9972, h) * smoothstep(0.3, 0.75, e) * (0.6 + 0.4 * sin(uTime * 0.002 + h * 90.0));
+  c += vec3(0.9, 0.9, 1.0) * step(0.9972, h) * smoothstep(0.3 - 0.12 * uDusk, 0.75, e) * (0.6 + 0.4 * sin(uSky * 0.002 + h * 90.0)) * (1.0 + 0.5 * uDusk);
   // Three paper-cut mountain layers, far to near, each misty at its foot.
   float h0 = 0.075 + 0.07 * ridge(az, 1.6, 3.0);
   float h1 = 0.045 + 0.055 * ridge(az, 2.6, 11.0);
@@ -586,6 +592,17 @@ export class View {
   private flash = 0;
   private swap = 0;
   private clockHand = 0;
+  /**
+   * The sky's clock, in ms. Clouds drift and stars twinkle by it, and it only
+   * runs while a wave is on: between waves the sky holds still. `skyRate` eases
+   * between 0 and 1 so it never jumps.
+   */
+  private skyT = 0;
+  private skyRate = 0;
+  /** 0..1: the sun sinks and the sky deepens as a wave wears on, and recovers between waves. */
+  private dusk = 0;
+  private duskWave = -1;
+  private duskSize = 1;
   /** Flame particles owed to the camp fire (it emits a steady stream). */
   private fireAcc = 0;
   private sun: Vec3;
@@ -607,10 +624,9 @@ export class View {
     this.gl = gl;
     this.o2d = this.overlay.getContext("2d")!;
 
-    const sunA = -0.9;
-    const sunE = 0.11;
-    this.sun = norm([Math.cos(sunA) * Math.cos(sunE), Math.sin(sunE), Math.sin(sunA) * Math.cos(sunE)]);
-    this.lightDir = norm([Math.cos(sunA), 0.75, Math.sin(sunA)]);
+    this.sun = [0, 0, 0];
+    this.lightDir = [0, 0, 0];
+    this.placeSun();
 
     this.lit = program(gl, LIT_VS, LIT_FS);
     this.ground = program(gl, GROUND_VS, GROUND_FS);
@@ -1275,6 +1291,35 @@ export class View {
     this.flash = 1;
   }
 
+  /** Sun and light direction for the current dusk. */
+  private placeSun(): void {
+    const sunA = -0.9;
+    const sunE = 0.11 - 0.07 * this.dusk;
+    this.sun = norm([Math.cos(sunA) * Math.cos(sunE), Math.sin(sunE), Math.sin(sunA) * Math.cos(sunE)]);
+    this.lightDir = norm([Math.cos(sunA), 0.75 - 0.3 * this.dusk, Math.sin(sunA)]);
+  }
+
+  /** Advance the sky's clock and dusk: both move only while a wave is on. */
+  private updateSky(dt: number): void {
+    const w = this.game.world;
+    const wave = w.phase === Phase.Wave;
+    this.skyRate += ((wave ? 1 : 0) - this.skyRate) * Math.min(1, dt * 0.8);
+    if (this.skyRate < 1e-3 && !wave) this.skyRate = 0;
+    this.skyT = (this.skyT + dt * 1000 * this.skyRate) % 1e6;
+    let target = 0;
+    if (wave) {
+      const id = w.run * 65536 + w.wave;
+      if (id !== this.duskWave) {
+        this.duskWave = id;
+        this.duskSize = Math.max(1, w.left);
+      }
+      target = Math.max(0, Math.min(1, 1 - w.left / this.duskSize));
+    }
+    const before = this.dusk;
+    this.dusk += (target - this.dusk) * Math.min(1, dt * (target > this.dusk ? 0.4 : 0.2));
+    if (Math.abs(this.dusk - before) > 1e-4) this.placeSun();
+  }
+
   private buffTint(now: number): { c: Vec3; k: number } {
     const b = this.game.world.buffs;
     // The power-up with the most time left colours the edges, pulsing as it runs out.
@@ -1317,6 +1362,7 @@ export class View {
 
     this.updateGun(now, dt);
     this.updateEffects(now, dt);
+    this.updateSky(dt);
 
     // Instances: zombies, survivors, the gun, the clock hands.
     this.nInst = 0;
@@ -1385,6 +1431,7 @@ export class View {
       gl.uniform3fv(p.u("uLightDir"), this.lightDir);
       gl.uniform1f(p.u("uFog"), FOG);
       gl.uniform1f(p.u("uTime"), now % 1e6);
+      gl.uniform1f(p.u("uDusk"), this.dusk);
       gl.uniform4fv(p.u("uL"), L);
       gl.uniform3fv(p.u("uLC"), LC);
       gl.uniform1i(p.u("uNL"), lights.length);
@@ -1401,6 +1448,7 @@ export class View {
     gl.disable(gl.BLEND);
     common(this.sky);
     gl.uniformMatrix4fv(this.sky.u("uInv"), false, inv);
+    gl.uniform1f(this.sky.u("uSky"), this.skyT);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 

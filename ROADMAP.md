@@ -8,20 +8,11 @@ Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for ever
 
 Suggested order. The upgrade tree comes before the base, because the base's pieces are bought in it:
 
-1. [Sky turns only during a wave](#sky-turns-only-during-a-wave)
-2. [Upgrade tree](#upgrade-tree)
-3. [Base building](#base-building)
-4. [More zombie types](#more-zombie-types)
-5. [Roles](#roles)
-6. [More detail](#more-detail)
-
-### Sky turns only during a wave
-
-The clouds and stars drift all the time (`uTime` in the sky shader in `view.ts`). Between waves the sky should hold still and only turn while a wave is on.
-
-- [ ] Drive the sky with a "wave clock" time that only advances while a wave runs, instead of wall time.
-- [ ] Ease it in and out when a wave starts or ends, so it doesn't jump.
-- [ ] Optional: move the sun lower or deepen the colour as the wave goes on, and reset between waves.
+1. [Upgrade tree](#upgrade-tree)
+2. [Base building](#base-building)
+3. [More zombie types](#more-zombie-types)
+4. [Roles](#roles)
+5. [More detail](#more-detail)
 
 ### Upgrade tree
 

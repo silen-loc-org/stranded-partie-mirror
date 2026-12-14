@@ -1861,6 +1861,29 @@ body[data-view="game"] .toast.show {
   color: var(--ib-text);
 }
 
+.ib-sort {
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--ib-chrome-line);
+  border-radius: 9px;
+  background: rgba(255, 236, 205, 0.04);
+}
+
+.game-root .ib-sort-opt {
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ib-muted);
+  white-space: nowrap;
+}
+
+.game-root .ib-sort-opt.on {
+  background: rgba(255, 236, 205, 0.14);
+  color: var(--ib-text);
+}
+
 .ib-help {
   position: absolute;
   top: 70px;

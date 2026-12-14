@@ -191,6 +191,7 @@ The 3D view is plain WebGL2 with no libraries (`gl.ts` has the matrix, shader an
 - **Look around:** drag to turn the board, shift-drag (or right-drag) to move, scroll or pinch to zoom. Arrow keys turn, `+`/`-` zoom, `F` frames the whole board. A note's **zoom** button brings it close.
 - **Copy:** the board is real DOM text under CSS 3D transforms, not a canvas, so you can select text on any note and copy it. Each note has a **copy** button, and **Copy all** puts every idea on the clipboard as a plain-text list with authors and vote counts.
 - **Upvote:** each note has a ▲ button in its corner. Click it to agree with an idea instead of pinning it again, and click again to take the vote back. Each browser (`uid`) counts once per idea; hovering shows who voted.
+- **Sort:** the toggle in the top bar shows notes in the order they were pinned or most upvoted first (top left, ties in pinning order). When a vote changes the order, the notes glide to their new spots. The choice is remembered in the browser.
 - **Download:** **Download .md** saves the whole board as a Markdown file, most upvoted first, with each idea's author, time, vote count and voters.
 - **History:** ideas, removals and votes are persisted events, so the board is rebuilt for anyone who joins later. Only an idea's author can remove it. The "is writing…" hints are live-only.
 - **Debugging:** add `?debug` to the URL to expose the board as `window.ideas`.

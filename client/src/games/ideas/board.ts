@@ -11,6 +11,8 @@
 // * Anyone can upvote a note instead of pinning the same idea again. Votes are
 //   persisted toggles keyed by uid, so each browser counts once per idea.
 // * "Download" saves the whole board, with votes, as a Markdown file.
+// * The board can show notes in pinning order or most upvoted first. The
+//   choice is per browser; notes glide to their new spot when votes reorder them.
 
 import type { GameContext } from "../types";
 import { Camera, REST_PITCH, REST_YAW } from "./camera";
@@ -25,6 +27,19 @@ const PAD = 90;
 const DEPTH = 36;
 const TYPING_SHOW_MS = 3500;
 const TYPING_SEND_GAP = 1500;
+/** localStorage key for the chosen sort. */
+const SORT_KEY = "partie.ideas.sort";
+
+/** How notes are laid out: in the order they were pinned, or most upvoted first. */
+type Sort = "pinned" | "votes";
+
+function loadSort(): Sort {
+  try {
+    return localStorage.getItem(SORT_KEY) === "votes" ? "votes" : "pinned";
+  } catch {
+    return "pinned";
+  }
+}
 
 interface Idea {
   id: string;
@@ -109,6 +124,9 @@ export class Board {
   private swayAmt = 0;
   private cols = 4;
   private rows = 3;
+  private sort: Sort = loadSort();
+  /** Ids in the order they are laid out on the board (see `sorted`). */
+  private shown: string[] = [];
   private offs: (() => void)[] = [];
   private timers: number[] = [];
 
@@ -129,6 +147,7 @@ export class Board {
   private left = h("span", "ib-left");
   private post = h("button", "ib-post", "Pin it");
   private swatches: HTMLButtonElement[] = [];
+  private sortBtns: HTMLButtonElement[] = [];
   private camera: Camera;
 
   constructor(private ctx: GameContext) {
@@ -159,7 +178,22 @@ export class Board {
     fit.title = "Show the whole board (F)";
     fit.onclick = () => this.fit();
     const help = h("span", "ib-help", "drag to turn · shift-drag to move · scroll to zoom · select text to copy");
-    top.append(back, title, h("span", "ib-spacer"), this.count, this.people, fit, download, copyAll);
+    const sorter = h("div", "ib-sort");
+    sorter.setAttribute("role", "group");
+    sorter.setAttribute("aria-label", "Sort the board");
+    for (const [key, label, tip] of [
+      ["pinned", "Pinned", "Show notes in the order they were pinned"],
+      ["votes", "Top voted", "Show the most upvoted notes first (top left)"],
+    ] as const) {
+      const b = h("button", "ib-sort-opt", label);
+      b.type = "button";
+      b.title = tip;
+      b.dataset.sort = key;
+      b.onclick = () => this.setSort(key);
+      this.sortBtns.push(b);
+      sorter.append(b);
+    }
+    top.append(back, title, h("span", "ib-spacer"), this.count, this.people, sorter, fit, download, copyAll);
 
     // ---- composer ----
     const form = h("form", "ib-composer");
@@ -204,6 +238,7 @@ export class Board {
 
     root.append(this.stage, top, help, form);
     this.setPaper(this.paper);
+    this.renderSort();
     this.updateLeft();
 
     this.camera = new Camera(this.stage, this.world, ".ib-note, .ib-top, .ib-composer", (t) => {
@@ -247,6 +282,8 @@ export class Board {
         // The first sync builds the board from history; frame it once it is all there.
         const first = !this.synced && this.order.length > 0 && !this.everFit;
         this.synced = true;
+        // Votes replayed from history don't re-sort one by one; place everything once.
+        this.layout();
         this.renderPeople();
         if (first) this.fit(true);
         this.everFit ||= this.order.length > 0;
@@ -329,7 +366,7 @@ export class Board {
       // Fly in from in front of the board, then settle into place.
       idea.el.style.transition = "none";
       idea.el.style.opacity = "0";
-      idea.el.style.transform = this.noteTransform(idea, this.order.length - 1, 700, -25);
+      idea.el.style.transform = this.noteTransform(idea, this.sorted().indexOf(m.id), 700, -25);
       void idea.el.offsetWidth;
       idea.el.style.transition = "";
       idea.el.style.opacity = "";
@@ -416,7 +453,10 @@ export class Board {
     if (up) v.set(uid, name || "someone");
     else v.delete(uid);
     const idea = this.ideas.get(id);
-    if (idea) this.renderVotes(idea);
+    if (!idea) return;
+    this.renderVotes(idea);
+    // A vote can change the order; notes glide to their new spots (CSS transition on transform).
+    if (this.sort === "votes" && this.synced) this.layout();
   }
 
   private renderVotes(idea: Idea): void {
@@ -438,6 +478,35 @@ export class Board {
   }
 
   // ---- layout ----------------------------------------------------------------
+
+  /** Ids in display order: pinning order, or most upvoted first with ties in pinning order. */
+  private sorted(): string[] {
+    if (this.sort === "pinned") return this.order;
+    return this.order
+      .map((id, i) => ({ id, i, n: this.voteCount(id) }))
+      .sort((a, b) => b.n - a.n || a.i - b.i)
+      .map((x) => x.id);
+  }
+
+  private setSort(sort: Sort): void {
+    if (sort === this.sort) return;
+    this.sort = sort;
+    try {
+      localStorage.setItem(SORT_KEY, sort);
+    } catch {
+      // Storage blocked: the choice just isn't remembered.
+    }
+    this.renderSort();
+    this.layout();
+  }
+
+  private renderSort(): void {
+    for (const b of this.sortBtns) {
+      const on = b.dataset.sort === this.sort;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-pressed", String(on));
+    }
+  }
 
   private boardSize(): { w: number; h: number } {
     return { w: this.cols * CELL_W + PAD * 2, h: this.rows * CELL_H + PAD * 2 };
@@ -477,11 +546,15 @@ export class Board {
     this.floor.style.transform = `translate3d(-50%, calc(${floorY}px - 50%), 0) rotateX(90deg)`;
     this.shadow.style.width = `${w * 1.08}px`;
     this.shadow.style.transform = `translate3d(-50%, calc(${floorY - 1}px - 50%), ${-DEPTH / 2}px) rotateX(90deg)`;
-    this.order.forEach((id, i) => {
+    const prev = this.shown;
+    this.shown = this.sorted();
+    this.shown.forEach((id, i) => {
       const idea = this.ideas.get(id)!;
       idea.el.style.transform = this.noteTransform(idea, i);
       // Stagger the reflow a little so moving notes read as being re-pinned.
       idea.el.style.transitionDelay = `${Math.min(i, 30) * 6}ms`;
+      // Lift notes that change places above the others while they glide.
+      idea.el.style.zIndex = prev.length && prev[i] !== id ? "2" : "";
     });
     this.count.textContent = n === 1 ? "1 idea" : `${n} ideas`;
     this.empty.hidden = n > 0;
@@ -507,7 +580,7 @@ export class Board {
   }
 
   private focus(idea: Idea): void {
-    const i = this.order.indexOf(idea.id);
+    const i = this.shown.indexOf(idea.id);
     if (i < 0) return;
     const { w, h: ht } = this.boardSize();
     const x = PAD + (i % this.cols) * CELL_W - w / 2;

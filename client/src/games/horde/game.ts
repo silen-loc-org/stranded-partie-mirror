@@ -1306,6 +1306,7 @@ export class Game {
       if (w.fire === Kind.Flame) this.view.flame(muzzle, fr, w.range, true);
     }
 
+    this.view.shotFx(w);
     // Chain lightning jumps on from everything the shot struck (flames only now and then).
     if (this.world.upgrades[Up.Chain] && hits.size && (w.fire !== Kind.Flame || Math.random() < 0.2)) this.chain(hits);
 

@@ -248,6 +248,7 @@ out vec3 vW;
 void main() {
   vec2 q = aQ;
   if (aK.x > 0.5 && aK.x < 1.5) q *= vec2(1.0, 0.5);
+  if (aK.x > 2.5) q *= vec2(1.0, 0.4);
   float c = cos(aK.y), s = sin(aK.y);
   vec2 r = vec2(q.x * c - q.y * s, q.x * s + q.y * c);
   vec3 p = aP.xyz + (uRight * r.x + uUp * r.y) * aP.w;
@@ -272,7 +273,7 @@ void main() {
   float d = length(vQ);
   float a;
   if (vK < 0.5) a = pow(max(0.0, 1.0 - d), 1.6);
-  else if (vK < 1.5) a = 1.0 - smoothstep(0.85, 1.0, max(abs(vQ.x), abs(vQ.y)));
+  else if (vK < 1.5 || vK > 2.5) a = 1.0 - smoothstep(0.85, 1.0, max(abs(vQ.x), abs(vQ.y)));
   else a = step(d, 0.62 + 0.38 * noise(vQ * 2.5 + vS * 7.0));
   if (a < 0.01) discard;
   float f = fogF(vW);
@@ -593,6 +594,9 @@ export class View {
   /** White-out from a nuke, 0..1. */
   private flash = 0;
   private swap = 0;
+  private barrelRot = 0;
+  private flashRot = 0;
+  private barrelRate = 0;
   private clockHand = 0;
   /**
    * The sky's clock, in ms. Clouds drift and stars twinkle by it, and it only
@@ -1477,6 +1481,35 @@ export class View {
     this.light(from[0] + dir[0] * 3, from[1], from[2] + dir[2] * 3, "#ff8a3d", 9, 70);
   }
 
+  /** After you fire: a puff of smoke at the muzzle and, for guns that have them, a spent case flicked out to the right. */
+  shotFx(w: Weapon): void {
+    this.flashRot = Math.random() * Math.PI;
+    if (w.fire === Kind.Flame) return;
+    const mz = this.muzzle();
+    const o = apply(this.gunM, 0, 0, 0);
+    const fwd = apply(this.gunM, 0, 0, -1);
+    const fx = fwd[0] - o[0], fy = fwd[1] - o[1], fz = fwd[2] - o[2];
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    if (w.id !== 7 || Math.random() < 0.35) {
+      this.emit({
+        x: mz[0], y: mz[1], z: mz[2], vx: (fx / fl) * 0.8, vy: 0.35, vz: (fz / fl) * 0.8,
+        life: 0.55 + Math.random() * 0.3, size: 0.03, grow: 0.28, c: rgb("#b8aeb4"), a: 0.28, drag: 2.5, grav: -0.5,
+      });
+    }
+    if (w.fire !== Kind.Hitscan || w.id === 8) return;
+    const port = apply(this.gunM, 0.04, 0.03, w.id === 2 ? -0.02 : 0.02);
+    const right = apply(this.gunM, 1, 0, 0);
+    const rx = right[0] - o[0], ry = right[1] - o[1], rz = right[2] - o[2];
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    const sp = 2.2 + Math.random() * 1.2;
+    this.emit({
+      x: port[0], y: port[1], z: port[2],
+      vx: (rx / rl) * sp + (Math.random() - 0.5) * 0.6, vy: (ry / rl) * sp + 1.6 + Math.random(), vz: (rz / rl) * sp + (Math.random() - 0.5) * 0.6,
+      life: 1.1, size: w.id === 2 ? 0.022 : 0.014, grow: 0, c: rgb(w.id === 2 ? "#b0402c" : "#d9b45a"), a: 1, kind: 3, drag: 0.4, grav: 9.8,
+      rot: Math.random() * 6, spin: (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10),
+    });
+  }
+
   smoke(x: number, y: number, z: number): void {
     this.emit({ x, y, z, life: 0.6, size: 0.1, grow: 0.5, c: rgb("#9a8e96"), a: 0.4, drag: 1, grav: -0.3 });
     this.emit({ x, y, z, life: 0.08, size: 0.25, c: rgb("#ffb36b"), a: 0.9, add: true });
@@ -1897,7 +1930,7 @@ export class View {
         p.vy = 0;
         p.vx *= 0.5;
         p.vz *= 0.5;
-        if (p.kind === 1) p.spin = 0;
+        if (p.kind === 1 || p.kind === 3) p.spin = 0;
       }
     }
     for (let i = this.beams.length - 1; i >= 0; i--) {
@@ -2276,6 +2309,11 @@ export class View {
     const game = this.game;
     const g = game.gun;
     const me = game.me;
+    // The minigun's barrels spin up with the trigger and run down after.
+    const w = game.weapon;
+    const target = w.spin && g.spin > 0 ? 38 * Math.min(1, g.spin / w.spin) : 0;
+    this.barrelRate += (target - this.barrelRate) * Math.min(1, dt * (target > this.barrelRate ? 6 : 1.5));
+    this.barrelRot = (this.barrelRot + this.barrelRate * dt) % (Math.PI * 2);
     // Sway lags behind the view.
     const dyaw = me.yaw - this.sway.yaw;
     const dpitch = me.pitch - this.sway.pitch;
@@ -2307,7 +2345,13 @@ export class View {
     const game = this.game;
     const w = game.weapon;
     const m = this.gunM;
-    for (const p of w.model) this.push(at(m, p.p[0], p.p[1], p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
+    // Spinning parts turn round the barrel axis, which runs through the muzzle.
+    const axis = w.muzzle[1];
+    const spun = rotateZ(translate(clone(m), 0, axis, 0), this.barrelRot);
+    for (const p of w.model) {
+      if (p.spin) this.push(at(spun, p.p[0], p.p[1] - axis, p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
+      else this.push(at(m, p.p[0], p.p[1], p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
+    }
     // Hands in fingerless gloves of your colour.
     const coat = rgb(game.color);
     this.push(at(m, 0, -0.085, 0.07, 0.075, 0.08, 0.09), rgb("#d8b89a"));
@@ -2318,6 +2362,12 @@ export class View {
       const mz = this.muzzle();
       const big = w.id === 2 || w.id === 5 || w.id === 8 ? 1.6 : 1;
       this.glows.push({ x: mz[0], y: mz[1], z: mz[2], s: 0.16 * big * (0.6 + game.gun.flash), c: rgb(w.tracer), a: game.gun.flash });
+      // A six-pointed star of fire and a tongue thrown forward, turned a little each shot.
+      const f = game.gun.flash;
+      const hot = mixc(rgb(w.tracer), WHITE, 0.45);
+      const star = rotateZ(translate(clone(m), w.muzzle[0], w.muzzle[1], w.muzzle[2] - 0.02 * big), this.flashRot);
+      for (let k = 0; k < 3; k++) this.push(at(rotateZ(clone(star), (k * Math.PI) / 3), 0, 0, 0, 0.014 * big, 0.17 * big * f, 0.006), hot, 1);
+      this.push(at(star, 0, 0, -0.06 * big * f, 0.035 * big * f, 0.035 * big * f, 0.13 * big * f), hot, 1);
       if (game.gun.flash > 0.85) this.light(mz[0], mz[1], mz[2], w.tracer, 7, 50);
     }
   }

@@ -14,14 +14,14 @@ import {
   type Mat4, type Program, type Vec3,
 } from "../arcana3d/gl";
 import {
-  BOUND_R, CAMP_R, DITCH, EYE, FOG, Kind, LANTERNS, MAP, POWERS, ROAD_W, RUINS, TOWER, Up, WEAPONS, ZOMBIES, mulberry32, roadX, sentryPos,
-  type Weapon,
+  BOUND_R, CAMP_R, DITCH, EYE, FOG, Kind, LANTERNS, MAP, POWERS, ROAD_W, RUINS, STATIONS, Station, TOWER, Up, WEAPONS, ZOMBIES,
+  mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
 
-/** Height of the clock face on the back of the shop stall. */
-const CLOCK_Y = 1.75;
+/** Height of the clock faces on the wave clock's tower. */
+const CLOCK_Y = 3.4;
 
 const FOV = 1.2;
 const NEAR = 0.05;
@@ -586,6 +586,8 @@ export class View {
   private flash = 0;
   private swap = 0;
   private clockHand = 0;
+  /** Flame particles owed to the camp fire (it emits a steady stream). */
+  private fireAcc = 0;
   private sun: Vec3;
   private lightDir: Vec3;
   private zcol = new Map<number, { skin: Vec3; cloth: Vec3; pants: Vec3; eyes: Vec3 }>();
@@ -902,13 +904,40 @@ export class View {
         }
       }
     }
-    this.buildStall(g);
+    this.buildCamp(g);
     return g;
   }
 
-  /** The shop stall in the middle of the camp: a counter under a striped awning, the wall clock on its back. */
-  private buildStall(g: Geo): void {
-    const o = identity();
+  /** The fire pit in the middle of the camp and the four stations around it. */
+  private buildCamp(g: Geo): void {
+    const rnd = mulberry32(91);
+    // The fire pit: a ring of stones round crossed logs and embers. The flames are drawn every frame.
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2;
+      const m = rotateY(translate(identity(), Math.cos(a) * 0.78, 0.08, Math.sin(a) * 0.78), rnd() * 6);
+      g.add(blobTris(3, 6, rnd, 0.4), scale(m, 0.26, 0.2, 0.22), rgb(["#6e6873", "#5f5d68", "#7a7078"][k % 3]));
+    }
+    for (let k = 0; k < 3; k++) {
+      const m = rotateZ(rotateY(translate(identity(), 0, 0.14, 0), (k / 3) * Math.PI), 0.12);
+      g.box(at(m, 0, 0, 0, 1.15, 0.14, 0.16), rgb("#3e2c20"));
+    }
+    for (let k = 0; k < 6; k++) g.box(at(rotateY(identity(), k), (rnd() - 0.5) * 0.6, 0.06, (rnd() - 0.5) * 0.6, 0.14, 0.08, 0.14), rgb("#ff8a3d"), 1);
+    // Logs to sit on.
+    for (const a of [0.4, 2.5, 4.4]) {
+      const m = rotateY(translate(identity(), Math.cos(a) * 2.2, 0.2, Math.sin(a) * 2.2), -a + Math.PI / 2);
+      g.add(frustumTris(7, 1), scale(rotateZ(clone(m), Math.PI / 2), 0.2, 1.3, 0.2), rgb("#5a4030"), 0, [0, 0.5, 0]);
+    }
+    for (const st of STATIONS) {
+      const m = rotateY(translate(identity(), st.x, 0, st.z), st.rot);
+      if (st.id === Station.Armory) this.buildArmory(g, m);
+      else if (st.id === Station.Bench) this.buildBench(g, m);
+      else if (st.id === Station.Supply) this.buildSupply(g, m);
+      else this.buildClockTower(g, m);
+    }
+  }
+
+  /** The armory: a counter under a striped awning, guns on the back wall. Local +z faces the fire. */
+  private buildArmory(g: Geo, o: Mat4): void {
     const wood = rgb("#7d5b3b");
     const dark = rgb("#4e3826");
     const brass = rgb("#c9a45c");
@@ -919,14 +948,15 @@ export class View {
       g.box(at(o, x, 1.45, -0.7, 0.14, 2.9, 0.14), dark);
     }
     g.box(at(o, 0, 1.4, -0.7, 2.16, 2.6, 0.1), rgb("#6b4a32"));
-    // Shelves of stock on the inside of the back wall.
-    for (const y of [1.35, 1.9]) {
-      g.box(at(o, 0, y, -0.52, 2.0, 0.06, 0.3), wood);
-      for (let k = 0; k < 6; k++) {
-        const h = 0.16 + ((k * 7) % 3) * 0.06;
-        g.box(at(o, -0.8 + k * 0.32, y + 0.03 + h / 2, -0.52, 0.2, h, 0.2), rgb(["#6f7a46", "#b5893e", "#8a3f33", "#4f6a70"][(k + (y > 1.5 ? 1 : 0)) % 4]));
-      }
+    // Rifles racked on the back wall, and boxes of rounds on a shelf.
+    for (let k = 0; k < 5; k++) {
+      const x = -0.8 + k * 0.4;
+      const m = rotateZ(translate(clone(o), x, 1.75, -0.6), (k % 2 ? 1 : -1) * 0.06);
+      g.box(at(m, 0, 0, 0, 0.07, 0.95, 0.06), rgb(k % 2 ? "#3a3d45" : "#4a3a2a"));
+      g.box(at(m, 0, -0.35, 0.02, 0.09, 0.28, 0.08), wood);
     }
+    g.box(at(o, 0, 1.08, -0.52, 2.0, 0.06, 0.3), wood);
+    for (let k = 0; k < 6; k++) g.box(at(o, -0.8 + k * 0.32, 1.19, -0.52, 0.22, 0.16, 0.2), rgb(["#6f7a46", "#b5893e", "#8a3f33", "#4f6a70"][k % 4]));
     // The counter, with a painted board and the goods on top.
     g.box(at(o, 0, 0.55, 0.55, 2.16, 1.0, 0.45), wood);
     g.box(at(o, 0, 1.08, 0.58, 2.3, 0.07, 0.56), rgb("#a07a50"));
@@ -946,23 +976,89 @@ export class View {
       g.box(at(rotateX(translate(clone(o), x, 2.72, 0.12), slope), 0, 0, 0, 0.4, 0.05, len), c);
       g.box(at(o, x, 2.36, 1.08, 0.4, 0.2, 0.03), c);
     }
-    // A brass coin on a board above the awning: the shop sign.
+    // Crossed guns on a board above the awning: the armory's sign.
     g.box(at(o, 0, 3.15, -0.72, 1.2, 0.46, 0.08), dark);
-    g.add(frustumTris(16, 1), scale(rotateX(translate(clone(o), 0, 3.15, -0.68), Math.PI / 2), 0.17, 0.05, 0.17), brass, 0.35, [0, 0.5, 0]);
+    for (const a of [-0.5, 0.5]) g.box(at(rotateZ(translate(clone(o), 0, 3.15, -0.66), a), 0, 0, 0, 0.75, 0.07, 0.03), brass, 0.35);
+  }
 
-    // The wall clock on the back. Its hands are drawn every frame.
-    const back = rotateX(translate(clone(o), 0, CLOCK_Y, -0.75), -Math.PI / 2);
-    g.add(frustumTris(24, 1), scale(clone(back), 0.52, 0.06, 0.52), brass, 0, [0, 0.5, 0]);
-    g.add(frustumTris(24, 1), scale(clone(back), 0.45, 0.08, 0.45), rgb("#f1e6c8"), 0.25, [0, 0.5, 0]);
-    for (let k = 0; k < 12; k++) {
-      const a = (k / 12) * Math.PI * 2;
-      const m = rotateZ(translate(clone(o), 0, CLOCK_Y, -0.835), a);
-      g.box(at(m, 0, 0.36, 0, k % 3 ? 0.03 : 0.05, k % 3 ? 0.06 : 0.1, 0.01), rgb("#2a221c"));
+  /** The upgrade bench: a workbench with a vise, tools on a pegboard and a blueprint under a lamp. */
+  private buildBench(g: Geo, o: Mat4): void {
+    const wood = rgb("#7a5a3c");
+    const dark = rgb("#43301f");
+    const iron = rgb("#3a3d45");
+    g.box(at(o, 0, 0.92, -0.1, 2.3, 0.1, 0.95), wood);
+    for (const x of [-1.05, 1.05]) for (const z of [-0.5, 0.3]) g.box(at(o, x, 0.45, z, 0.12, 0.9, 0.12), dark);
+    g.box(at(o, 0, 0.3, -0.1, 2.1, 0.06, 0.8), dark);
+    // The pegboard behind, with tools hanging on it.
+    for (const x of [-1.05, 1.05]) g.box(at(o, x, 1.25, -0.58, 0.1, 2.5, 0.1), dark);
+    g.box(at(o, 0, 1.75, -0.6, 2.2, 1.1, 0.05), rgb("#8a6e4e"));
+    const tools: [number, number, number, number, string][] = [[-0.8, 1.8, 0.05, 0.5, "#3a3d45"], [-0.55, 1.85, 0.3, 0.06, "#6b4128"], [-0.25, 1.7, 0.05, 0.6, "#3a3d45"], [0.1, 1.9, 0.22, 0.22, "#c9a45c"], [0.45, 1.75, 0.06, 0.45, "#6b4128"], [0.8, 1.8, 0.28, 0.06, "#3a3d45"]];
+    for (const [x, y, w, h, c] of tools) g.box(at(o, x, y, -0.56, w, h, 0.04), rgb(c));
+    // A vise on the right, a box of parts on the left.
+    g.box(at(o, 0.85, 1.07, 0.25, 0.3, 0.2, 0.22), iron);
+    g.box(at(o, 0.85, 1.2, 0.38, 0.4, 0.04, 0.04), iron);
+    g.box(at(o, -0.8, 1.06, -0.2, 0.45, 0.18, 0.35), rgb("#6b5a3a"));
+    for (let k = 0; k < 4; k++) g.box(at(o, -0.92 + k * 0.08, 1.17, -0.2, 0.05, 0.05, 0.05), rgb("#c9a45c"));
+    // The blueprint, glowing faintly, and the lamp over it.
+    g.box(at(rotateY(clone(o), 0.12), 0, 0.975, 0.05, 0.9, 0.01, 0.6), rgb("#7fb8e8"), 0.45);
+    g.box(at(o, 0.35, 1.3, -0.45, 0.04, 0.7, 0.04), iron);
+    g.box(at(o, 0.35, 1.65, -0.25, 0.04, 0.04, 0.45), iron);
+    g.add(frustumTris(8, 0.4), scale(rotateX(translate(clone(o), 0.35, 1.68, -0.02), Math.PI), 0.15, 0.14, 0.15), rgb("#2f4a52"), 0, [0, 0.5, 0]);
+    g.box(at(o, 0.35, 1.53, -0.02, 0.1, 0.03, 0.1), rgb("#ffe3a0"), 1);
+  }
+
+  /** The supply tent: an A-frame of canvas, a medic chest and a field radio in front. */
+  private buildSupply(g: Geo, o: Mat4): void {
+    const canvas = rgb("#a59a7a");
+    const dark = rgb("#4e3826");
+    const lean = 0.62;
+    for (const side of [-1, 1]) {
+      const m = rotateZ(translate(clone(o), side * 0.62, 0.95, -0.25), side * lean);
+      g.box(at(m, 0, 0, 0, 0.05, 2.25, 2.1), side < 0 ? canvas : shade(canvas, 0.88));
     }
-    // A little bell on top and a pendulum case below.
-    g.add(frustumTris(10, 0.35), scale(translate(clone(o), 0, CLOCK_Y + 0.55, -0.82), 0.16, 0.22, 0.16), brass, 0, [0, 0.4, 0]);
-    g.box(at(o, 0, CLOCK_Y - 0.82, -0.8, 0.4, 0.7, 0.1), dark);
-    g.box(at(o, 0, CLOCK_Y - 0.82, -0.86, 0.3, 0.58, 0.02), rgb("#2a221c"));
+    g.box(at(o, 0, 0.98, -1.3, 1.9, 1.9, 0.04), shade(canvas, 0.75));
+    for (const z of [0.8, -1.3]) g.box(at(o, 0, 1.0, z, 0.08, 2.0, 0.08), dark);
+    g.box(at(o, 0, 1.98, -0.25, 0.08, 0.08, 2.3), dark);
+    // The medic chest, white with a red cross.
+    g.box(at(o, -0.55, 0.3, 1.05, 0.7, 0.6, 0.5), rgb("#e8e2d0"));
+    g.box(at(o, -0.55, 0.32, 1.31, 0.42, 0.12, 0.02), rgb("#c8352d"));
+    g.box(at(o, -0.55, 0.32, 1.31, 0.12, 0.42, 0.02), rgb("#c8352d"));
+    // The field radio on a crate, its aerial up and a light that blinks (drawn each frame).
+    g.box(at(o, 0.55, 0.3, 1.05, 0.65, 0.6, 0.55), rgb("#7d5b3b"));
+    g.box(at(o, 0.55, 0.78, 1.05, 0.5, 0.36, 0.32), rgb("#4f5a3e"));
+    g.box(at(o, 0.55, 0.8, 1.22, 0.36, 0.2, 0.02), rgb("#2b2826"));
+    g.box(at(o, 0.72, 1.4, 0.95, 0.025, 1.0, 0.025), rgb("#2b2826"));
+    // Sacks heaped inside.
+    for (let k = 0; k < 3; k++) g.add(blobTris(3, 6, mulberry32(k + 5), 0.3), scale(translate(clone(o), -0.4 + k * 0.4, 0.25, -0.8), 0.3, 0.3, 0.3), rgb(k % 2 ? "#94845f" : "#a08f6c"));
+  }
+
+  /** The wave clock: a wooden tower with a clock on both faces, a bell on top and a winch at its foot. */
+  private buildClockTower(g: Geo, o: Mat4): void {
+    const wood = rgb("#5a4030");
+    const dark = rgb("#3e2c20");
+    const brass = rgb("#c9a45c");
+    for (const x of [-0.55, 0.55]) for (const z of [-0.55, 0.55]) g.box(at(o, x, 2.6, z, 0.16, 5.2, 0.16), dark);
+    g.box(at(o, 0, 1.1, 0, 1.1, 2.2, 1.1), wood);
+    for (const y of [2.2, 4.4, 5.2]) g.box(at(o, 0, y, 0, 1.3, 0.12, 1.3), dark);
+    g.box(at(o, 0, CLOCK_Y, 0, 1.08, 1.6, 1.08), shade(wood, 1.1));
+    // A pointed roof over the bell.
+    g.add(frustumTris(4, 0), scale(rotateY(translate(clone(o), 0, 5.26, 0), Math.PI / 4), 1.05, 0.9, 1.05), rgb("#5a3a34"), 0, [0, 0.3, 0]);
+    g.add(frustumTris(10, 0.35), scale(translate(clone(o), 0, 4.5, 0), 0.24, 0.36, 0.24), brass, 0, [0, 0.4, 0]);
+    // A clock face toward the fire and one toward the field. The hands are drawn every frame.
+    for (const side of [1, -1]) {
+      const face = rotateX(translate(clone(o), 0, CLOCK_Y, side * 0.55), side * Math.PI / 2);
+      g.add(frustumTris(24, 1), scale(clone(face), 0.5, 0.06, 0.5), brass, 0, [0, 0.5, 0]);
+      g.add(frustumTris(24, 1), scale(clone(face), 0.43, 0.08, 0.43), rgb("#f1e6c8"), 0.25, [0, 0.5, 0]);
+      for (let k = 0; k < 12; k++) {
+        const a = (k / 12) * Math.PI * 2;
+        const m = rotateZ(translate(clone(o), 0, CLOCK_Y, side * 0.635), a);
+        g.box(at(m, 0, 0.34, 0, k % 3 ? 0.03 : 0.05, k % 3 ? 0.06 : 0.1, 0.01), rgb("#2a221c"));
+      }
+    }
+    // The winch at the front: a drum and a crank handle.
+    g.add(frustumTris(10, 1), scale(rotateZ(translate(clone(o), -0.3, 1.0, 0.7), Math.PI / 2), 0.18, 0.6, 0.18), dark, 0, [0, 0.5, 0]);
+    g.box(at(o, 0.38, 1.0, 0.7, 0.06, 0.06, 0.06), brass);
+    g.box(at(o, 0.42, 0.85, 0.7, 0.05, 0.3, 0.05), brass);
   }
 
   // ---- effects API (called by the game) ------------------------------------------------------
@@ -1106,20 +1202,27 @@ export class View {
   }
 
   /** Coins jump off the shop counter: the pool was spent. */
-  purchase(cost: number): void {
+  /** Coins jump off the counter of the station where something was bought. */
+  purchase(cost: number, st: StationDef): void {
     // A small burst that grows with the price, but a buying spree must not bury the counter.
     let coins = 0;
     for (const p of this.particles) if (p.kind === 1) coins++;
     const n = Math.min(Math.max(8, Math.min(40, Math.round(Math.log10(1 + cost) * 6))), Math.max(0, 120 - coins));
+    const lift = st.id === Station.Armory ? 1.3 : 1.05;
+    const [x, , z] = stationPoint(st, st.id === Station.Armory ? -0.7 : 0, 0, st.id === Station.Supply ? 1.1 : 0.4);
+    const [fx, , fz] = stationPoint(st, 0, 0, 1);
+    const ox = fx - st.x;
+    const oz = fz - st.z;
     for (let i = 0; i < n; i++) {
+      const out = 0.5 + Math.random() * 1.5;
       this.emit({
-        x: -0.7 + (Math.random() - 0.5) * 0.3, y: 1.3, z: 0.55 + (Math.random() - 0.5) * 0.2,
-        vx: (Math.random() - 0.5) * 2.5, vy: 2.5 + Math.random() * 2.5, vz: 0.5 + Math.random() * 1.5,
+        x: x + (Math.random() - 0.5) * 0.3, y: lift, z: z + (Math.random() - 0.5) * 0.3,
+        vx: (Math.random() - 0.5) * 2.5 + ox * out, vy: 2.5 + Math.random() * 2.5, vz: (Math.random() - 0.5) * 2.5 + oz * out,
         life: 1.2 + Math.random() * 0.6, size: 0.07, c: rgb(["#ffd36b", "#e8b84a", "#fff0b0"][i % 3]), a: 1, kind: 1,
         drag: 0.6, grav: 9, spin: (Math.random() - 0.5) * 20,
       });
     }
-    this.light(-0.7, 1.6, 0.8, "#ffd27a", 8, 500);
+    this.light(x, lift + 0.3, z, "#ffd27a", 8, 500);
   }
 
   /** Chain lightning: jagged bolts between zombies. */
@@ -1222,6 +1325,7 @@ export class View {
     for (const z of game.zviews.values()) this.drawZombie(z, now);
     for (const s of game.survivors.values()) if (game.net.peers.has(s.id)) this.drawSurvivor(s);
     this.drawClock(now, dt);
+    this.drawCamp(now, dt);
     this.drawSentries(now);
     this.drawPickups(now);
     if (me.alive) this.drawGun();
@@ -1238,24 +1342,33 @@ export class View {
       }
     }
 
-    // Lights: lanterns plus the brightest transient ones.
-    const lights: { x: number; y: number; z: number; r: number; c: Vec3 }[] = [];
+    // Lights: the camp's lanterns, fire and stations, power-ups and the transient
+    // flashes. The shader takes MAX_LIGHTS, so the ones that reach nearest the eye win.
+    const all: { x: number; y: number; z: number; r: number; c: Vec3 }[] = [];
     for (const [x, z] of LANTERNS) {
       const f = 0.85 + 0.15 * Math.sin(now * 0.011 + x * 3);
-      lights.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
+      all.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
     }
-    lights.push({ x: 0, y: 2.0, z: 1.3, r: 6, c: shade(rgb("#ffcf8a"), 0.7 + (now - game.boughtAt < 1500 ? 0.8 : 0)) });
-    if (game.canWind) lights.push({ x: 0, y: CLOCK_Y, z: -1.5, r: 5, c: shade(rgb("#ffe3a0"), 0.45 + 0.2 * Math.sin(now / 250)) });
-    for (const p of game.world.pickups.slice(0, 3)) {
-      lights.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
+    const fire = 0.85 + 0.15 * Math.sin(now * 0.017) * Math.sin(now * 0.0071 + 1);
+    all.push({ x: 0, y: 0.9, z: 0, r: 9, c: shade(rgb("#ff9a4a"), 1.4 * fire) });
+    const armory = STATIONS[Station.Armory];
+    const [ax, , az] = stationPoint(armory, 0, 0, 1.3);
+    all.push({ x: ax, y: 2.0, z: az, r: 6, c: shade(rgb("#ffcf8a"), 0.6 + (now - game.boughtAt < 1500 ? 0.8 : 0)) });
+    const [bx, , bz] = stationPoint(STATIONS[Station.Bench], 0.35, 0, 0.1);
+    all.push({ x: bx, y: 1.4, z: bz, r: 4, c: shade(rgb("#ffe3a0"), 0.7) });
+    if (game.canWind) {
+      const [cx, , cz] = stationPoint(STATIONS[Station.Clock], 0, 0, 1.2);
+      all.push({ x: cx, y: CLOCK_Y, z: cz, r: 6, c: shade(rgb("#ffe3a0"), 0.5 + 0.2 * Math.sin(now / 250)) });
     }
-    const live = this.lights.filter((l) => l.until > now);
-    live.sort((a, b) => dist2(a, this.eyeV) - dist2(b, this.eyeV));
-    for (const l of live) {
-      if (lights.length >= MAX_LIGHTS) break;
-      const k = (l.until - now) / l.dur;
-      lights.push({ x: l.x, y: l.y, z: l.z, r: l.r, c: shade(l.c, k) });
+    for (const p of game.world.pickups) {
+      all.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
     }
+    for (const l of this.lights) {
+      if (l.until <= now) continue;
+      all.push({ x: l.x, y: l.y, z: l.z, r: l.r, c: shade(l.c, (l.until - now) / l.dur) });
+    }
+    const reachOf = (l: { x: number; y: number; z: number; r: number }) => Math.sqrt(dist2(l, this.eyeV)) - l.r;
+    const lights = all.length > MAX_LIGHTS ? all.sort((a, b) => reachOf(a) - reachOf(b)).slice(0, MAX_LIGHTS) : all;
     // The shader stops at uNL, so entries past the last light can keep old values.
     const L = this.lightPos;
     const LC = this.lightCol;
@@ -1575,22 +1688,60 @@ export class View {
     this.frameDecals.push({ x: r.x, z: r.z, size: 0.75, rot: 0, c: INK, a: 0.35, kind: 0, born: 0 });
   }
 
-  /** The hands of the wall clock: they spin once someone winds it, and it glows while it waits. */
+  /** The hands of the wave clock: they spin once someone winds it, and it glows while it waits. */
   private drawClock(now: number, dt: number): void {
     const w = this.game.world;
+    const st = STATIONS[Station.Clock];
     const counting = w.phase === Phase.Break && w.phaseEnd > 0;
     this.clockHand += dt * (counting ? 14 : 0.25);
-    const hands: [number, number, number, number][] = [
-      [this.clockHand / 12, 0.24, 0.05, -0.855],
-      [this.clockHand, 0.36, 0.03, -0.865],
-    ];
-    for (const [a, len, wid, z] of hands) {
-      const m = rotateZ(translate(identity(), 0, CLOCK_Y, z), a);
-      this.push(at(m, 0, len / 2, 0, wid, len, 0.015), rgb("#2a221c"));
+    const o = rotateY(translate(identity(), st.x, 0, st.z), st.rot);
+    const ink = rgb("#2a221c");
+    for (const side of [1, -1]) {
+      // Seen from its own side, each face runs clockwise.
+      const hands: [number, number, number, number][] = [
+        [this.clockHand / 12, 0.22, 0.05, 0.645],
+        [this.clockHand, 0.33, 0.03, 0.655],
+      ];
+      for (const [a, len, wid, z] of hands) {
+        const m = rotateZ(translate(clone(o), 0, CLOCK_Y, side * z), -side * a);
+        this.push(at(m, 0, len / 2, 0, wid, len, 0.015), ink);
+      }
+      this.push(at(o, 0, CLOCK_Y, side * 0.665, 0.06, 0.06, 0.02), rgb("#c9a45c"));
     }
-    this.push(at(identity(), 0, CLOCK_Y, -0.875, 0.06, 0.06, 0.02), rgb("#c9a45c"));
     if (this.game.canWind) {
-      this.glows.push({ x: 0, y: CLOCK_Y, z: -0.95, s: 1.2, c: rgb("#ffe3a0"), a: 0.16 + 0.08 * Math.sin(now / 250) });
+      const [x, , z] = stationPoint(st, 0, 0, 0.8);
+      this.glows.push({ x, y: CLOCK_Y, z, s: 1.3, c: rgb("#ffe3a0"), a: 0.16 + 0.08 * Math.sin(now / 250) });
+    }
+  }
+
+  /** The camp fire's flames, the radio's blinking light and the glow under the station you are at. */
+  private drawCamp(now: number, dt: number): void {
+    const f = 0.8 + 0.2 * Math.sin(now * 0.021) * Math.sin(now * 0.009 + 2);
+    this.glows.push({ x: 0, y: 0.45, z: 0, s: 1.5 * f, c: rgb("#ff8a3d"), a: 0.8 });
+    this.glows.push({ x: 0, y: 0.75, z: 0, s: 0.8 * f, c: rgb("#ffd27a"), a: 0.7 });
+    this.fireAcc += dt * 26;
+    while (this.fireAcc > 1) {
+      this.fireAcc--;
+      const a = Math.random() * Math.PI * 2;
+      const r = Math.random() * 0.35;
+      this.emit({
+        x: Math.cos(a) * r, y: 0.2, z: Math.sin(a) * r, vx: (Math.random() - 0.5) * 0.3, vy: 1.2 + Math.random() * 1.2, vz: (Math.random() - 0.5) * 0.3,
+        life: 0.35 + Math.random() * 0.35, size: 0.22 + Math.random() * 0.12, grow: -0.35, c: rgb(Math.random() < 0.5 ? "#ff8a3d" : "#ffc27a"),
+        a: 0.9, kind: 0, add: true, drag: 0.5, grav: -0.5,
+      });
+      if (Math.random() < 0.08) this.spark(0, 0.5, 0, rgb("#ffd27a"), 1.6, 1.4);
+    }
+    // The radio's light blinks while a mortar strike can be called in.
+    const blink = Math.floor(now / 600) % 2 === 0;
+    if (blink) {
+      const [x, , z] = stationPoint(STATIONS[Station.Supply], 0.72, 0, 0.95);
+      this.glows.push({ x, y: 1.92, z, s: 0.18, c: rgb("#ff5a4a"), a: 0.9 });
+    }
+    // The station you can use glows on the ground under it.
+    const st = this.game.focusStation;
+    if (st) {
+      const [x, , z] = stationPoint(st, 0, 0, 0.6);
+      this.frameDecals.push({ x, z, size: st.reach * 1.1, rot: 0, c: rgb("#ffd27a"), a: 0.22 + 0.06 * Math.sin(now / 200), kind: 0, born: 0 });
     }
   }
 
@@ -1735,6 +1886,24 @@ export class View {
       }
       c.globalAlpha = 1;
     }
+
+    // Station names float over them nearby; the one in reach lights up with its key.
+    c.font = `700 ${12 * k}px ui-rounded, system-ui, sans-serif`;
+    for (const sp of game.spots) {
+      const d = Math.hypot(sp.x - this.eyeV[0], sp.z - this.eyeV[2]);
+      if (d > 20) continue;
+      const on = game.focus === sp && !game.shopOpen;
+      const p = this.project(sp.x, sp.y + (on ? 0.12 : 0), sp.z);
+      if (!p) continue;
+      c.globalAlpha = on ? 1 : Math.max(0, Math.min(0.75, 1.1 - d / 18));
+      const label = on ? `E · ${sp.name}` : sp.name;
+      c.lineWidth = 3 * k;
+      c.strokeStyle = "rgba(20,10,24,0.85)";
+      c.strokeText(label, p[0], p[1]);
+      c.fillStyle = on ? "#ffd27a" : "#f1e6c8";
+      c.fillText(label, p[0], p[1]);
+    }
+    c.globalAlpha = 1;
 
     // Power-up names, so people know what to run for.
     c.font = `700 ${12 * k}px ui-rounded, system-ui, sans-serif`;

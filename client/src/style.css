@@ -2972,6 +2972,18 @@ body[data-view="game"] .toast.show {
   opacity: 1;
 }
 
+.hz-prompt.off {
+  color: var(--hz-dim);
+}
+
+.hz-prompt-where {
+  margin-right: 10px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+
 .hz-prompt kbd {
   display: inline-block;
   min-width: 1.6em;

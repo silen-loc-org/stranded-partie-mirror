@@ -17,10 +17,10 @@
 import type { GameContext } from "../types";
 import { Audio, type Sfx } from "./audio";
 import {
-  BOUND_R, CHAIN_RANGE, CLOCK, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, SUPPLIES, UPGRADES,
-  UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul,
+  BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
+  UPGRADES, UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul,
   hitSpheres, insideObstacle, itemName, legionMul, maxHp, money, rayObstacles, regen, resolve, sentryPos, worthAt,
-  type Weapon,
+  type StationDef, type Weapon,
 } from "./data";
 import { Hud } from "./hud";
 import { Director, type Saved, type Target } from "./sim";
@@ -165,6 +165,25 @@ export interface SentryView {
   fired: number;
 }
 
+/**
+ * Something in the world a player can use with E: a station, and later
+ * barriers to repair, the sniper nest, totems and machines. When a player is
+ * in reach of one, the HUD prompts "E: <text>" and the view highlights it.
+ */
+export interface Spot {
+  /** Shown floating over it. */
+  name: string;
+  x: number;
+  /** Height of the floating name. */
+  y: number;
+  z: number;
+  reach: number;
+  /** The prompt right now, and whether E does anything; null hides it. */
+  prompt(): { text: string; ok: boolean } | null;
+  act(): void;
+  station?: StationDef;
+}
+
 export class Game {
   readonly ctx: GameContext;
   readonly net: GameContext["net"];
@@ -203,7 +222,7 @@ export class Game {
   hurt = 0;
   /** Last confirmed hit: time, headshot, kill. */
   hitMark = { t: 0, head: false, kill: false };
-  /** When someone last bought something, for the shop's lamp. */
+  /** When someone last bought something, for the armory's lamp. */
   boughtAt = 0;
 
   // Input
@@ -211,8 +230,13 @@ export class Game {
   trigger = false;
   locked = false;
   typing = false;
-  shopOpen = false;
+  /** The station whose panel is open (null = none). */
+  panel: Station | null = null;
   sens = 0.0022;
+  /** Everything a player can walk up to and use. */
+  spots: Spot[] = [];
+  /** The spot in reach that E would use. */
+  focus: Spot | null = null;
 
   private snaps: (SnapMsg & { map: Map<number, ZSnap> })[] = [];
   private lastSnap: SnapMsg | null = null;
@@ -244,6 +268,7 @@ export class Game {
       id: 0, owned: new Set([0]), ammo: WEAPONS.map((w) => w.mag), next: 0, reloadStart: 0, reloadEnd: 0, swapEnd: 0,
       spin: 0, kick: 0, flash: 0, latch: false, last: 0,
     };
+    this.spots = STATIONS.map((st) => this.stationSpot(st));
     this.view = new View(this, ctx.root);
     this.hud = new Hud(this, ctx.root);
     this.spawnMe();
@@ -266,6 +291,16 @@ export class Game {
 
   get isHost(): boolean {
     return this.director !== null;
+  }
+
+  /** A station's panel is open (movement and shooting pause). */
+  get shopOpen(): boolean {
+    return this.panel !== null;
+  }
+
+  /** The station in reach, for the view's highlight. */
+  get focusStation(): StationDef | undefined {
+    return this.focus?.station;
   }
 
   get weapon(): Weapon {
@@ -590,7 +625,7 @@ export class Game {
         this.hud.announce(`Wave ${wave}`, worth > 1 ? `Every body counts as ${fmt(worth)} of the billion` : "They are coming out of the fog");
         this.audio.play("wave");
       } else if (phase === Phase.Break && w.phase === Phase.Wave) {
-        this.hud.announce(`Wave ${w.wave} held`, "The pool gets a bonus. Shop with B.");
+        this.hud.announce(`Wave ${w.wave} held`, "The pool gets a bonus. Spend it at the stations round the fire.");
         this.audio.play("clear");
         if (!this.me.alive) this.spawnMe();
       } else if (phase === Phase.Over) {
@@ -623,7 +658,7 @@ export class Game {
     s.amount += b.cost;
     this.spent.set(b.uid, s);
     this.boughtAt = now;
-    this.view.purchase(b.cost);
+    this.view.purchase(b.cost, STATIONS[stationOf(b.item)]);
     this.audio.play("till", 0.7);
     const up = UPGRADES.find((u) => u.id === b.item);
     if (up) this.world.upgrades[up.slot] = Math.max(this.world.upgrades[up.slot], b.level);
@@ -643,23 +678,63 @@ export class Game {
     if (b.item === Item.Vigor) this.me.hp = Math.min(this.maxHp, this.me.hp + 25);
   }
 
-  /** Standing at the wall clock on the back of the stall. */
-  get nearClock(): boolean {
-    return this.me.alive && Math.hypot(this.me.x - CLOCK.x, this.me.z - CLOCK.z) <= CLOCK.reach + PLAYER_R;
-  }
-
   /** The camp is between waves and nobody has wound the clock yet. */
   get canWind(): boolean {
     return this.synced && this.world.phase === Phase.Break && !this.world.phaseEnd;
   }
 
-  /** E: wind the clock when standing at it between waves, otherwise open the shop. */
-  interact(): void {
-    if (this.nearClock && this.canWind) {
-      this.broadcast(encodeNext({ uid: this.ctx.uid, name: this.ctx.name }), false, true);
-    } else {
-      this.toggleShop();
+  private stationSpot(st: StationDef): Spot {
+    const spot: Spot = { name: st.name, x: st.x, y: st.labelY, z: st.z, reach: st.reach, station: st, prompt: () => ({ text: st.verb, ok: true }), act: () => this.openPanel(st.id) };
+    if (st.id === Station.Clock) {
+      spot.prompt = () => {
+        const w = this.world;
+        if (!this.synced) return null;
+        if (this.canWind) return { text: `Wind the clock · start wave ${w.wave + 1}`, ok: true };
+        if (w.phase === Phase.Wave) return { text: `Wave ${w.wave} is under way`, ok: false };
+        if (w.phase === Phase.Break) return { text: "The clock is wound", ok: false };
+        return { text: "The camp has fallen", ok: false };
+      };
+      spot.act = () => this.broadcast(encodeNext({ uid: this.ctx.uid, name: this.ctx.name }), false, true);
     }
+    return spot;
+  }
+
+  /** Pick the spot E would use: the nearest one in reach, favouring the one you look at. */
+  private updateFocus(): void {
+    if (this.panel !== null) return;
+    const m = this.me;
+    let best: Spot | null = null;
+    let score = Infinity;
+    if (m.alive) {
+      const fx = Math.sin(m.yaw);
+      const fz = -Math.cos(m.yaw);
+      for (const s of this.spots) {
+        const dx = s.x - m.x;
+        const dz = s.z - m.z;
+        const d = Math.hypot(dx, dz);
+        if (d > s.reach + PLAYER_R || !s.prompt()) continue;
+        const facing = (dx * fx + dz * fz) / (d || 1);
+        const k = d * (1.6 - facing);
+        if (k < score) {
+          score = k;
+          best = s;
+        }
+      }
+    }
+    this.focus = best;
+  }
+
+  /** E: use the spot in reach, or close the open panel. */
+  interact(): void {
+    if (this.panel !== null) {
+      this.openPanel(null);
+      return;
+    }
+    const f = this.focus;
+    const p = f?.prompt();
+    if (!f || !p) return;
+    if (p.ok) f.act();
+    else this.audio.play("deny");
   }
 
   /** Ask the host to spend from the pool. */
@@ -707,8 +782,9 @@ export class Game {
   // ---- the local survivor ---------------------------------------------------------
 
   private spawnMe(): void {
+    // Around the camp fire.
     const a = Math.random() * Math.PI * 2;
-    const r = 2.6 + Math.random() * 2.5;
+    const r = 1.8 + Math.random() * 2;
     Object.assign(this.me, { x: Math.cos(a) * r, z: Math.sin(a) * r, y: 0, vy: 0, vx: 0, vz: 0, alive: true, hp: this.maxHp, downAt: 0 });
     resolve(this.me, PLAYER_R);
     // Face outward, toward the fog.
@@ -1300,6 +1376,7 @@ export class Game {
     // The host runs the whole horde, so this phase is what separates host from guest.
     perf.mark(this.director ? "horde" : "interp");
     this.updateMe(dt, now);
+    this.updateFocus();
     this.updateSurvivors(now, dt);
     this.updateGrenades(dt, now);
     this.updateShells(now);
@@ -1368,12 +1445,13 @@ export class Game {
     }
   }
 
-  toggleShop(open = !this.shopOpen): void {
-    this.shopOpen = open;
+  /** Open a station's panel, or close it with null. */
+  openPanel(id: Station | null): void {
+    this.panel = id;
     this.trigger = false;
-    this.hud.showShop(open);
-    if (open && document.pointerLockElement) document.exitPointerLock();
-    if (!open) this.requestLock();
+    this.hud.showPanel(id);
+    if (id !== null && document.pointerLockElement) document.exitPointerLock();
+    if (id === null) this.requestLock();
   }
 
   setSens(v: number): void {
@@ -1403,8 +1481,7 @@ export class Game {
       if (e.repeat) return;
       const now = this.net.now();
       if (e.code === "KeyE") this.interact();
-      else if (e.code === "KeyB") this.toggleShop();
-      else if (e.code === "Escape" && this.shopOpen) this.toggleShop(false);
+      else if (e.code === "Escape" && this.shopOpen) this.openPanel(null);
       else if (e.code === "KeyR") this.reload(now);
       else if (e.code === "KeyQ") this.equip(this.gun.last, now);
       else if (e.code === "KeyM") this.audio.toggle();
@@ -1511,6 +1588,13 @@ function raySphere(o: [number, number, number], d: { x: number; y: number; z: nu
   if (disc < 0) return Infinity;
   const t = -b - Math.sqrt(disc);
   return t >= 0 ? t : Infinity;
+}
+
+/** The station that sells an item. */
+function stationOf(item: number): Station {
+  if (item < WEAPONS.length) return Station.Armory;
+  if (SUPPLIES.some((s) => s.id === item)) return Station.Supply;
+  return Station.Bench;
 }
 
 function roman(n: number): string {

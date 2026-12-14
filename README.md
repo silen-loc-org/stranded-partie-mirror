@@ -202,10 +202,10 @@ Pale Horde (`client/src/games/horde/`) is a co-op first-person shooter for up to
 
 The room wins when it has put down **one billion zombies**, counted across every stand. That takes an incremental-game loop: everything grows exponentially with the wave. Zombie health grows ×1.45 per wave, money per kill ×1.36, and how many of the billion each body counts for ×1.4. Upgrades compound on top, but each stand eventually hits a wall. The goal bar at the top is logarithmic, and the room keeps its count, ash, best wave, pool, upgrades and everyone's weapons in shared room state, so nothing is lost when the camp falls or everyone leaves.
 
-- **Controls:** click to capture the mouse. Mouse to look, left button fires. WASD moves, Shift sprints, Space jumps. R (or right button) reloads, 1–9 or the wheel picks a weapon, Q swaps back. E opens the shop (B works too), and E at the wall clock starts the next wave. Enter chats, M mutes, H shows the controls. Esc frees the mouse and opens the pause menu, with Resume and Exit to lobby.
-- **The shared pool:** every kill pays into one pool for the whole camp: more for runners and brutes, a little extra for headshots, and a bonus for each wave held. Anyone can spend it at the camp shop, the striped stall in the middle of the camp. Coins jump off its counter whenever someone buys. The shop sells:
-  - Nine weapons, each for the buyer only and kept in the room for good: pistol, SMG, shotgun, rifle, flamethrower, marksman rifle, grenade launcher, minigun and railgun.
-  - Team upgrades for everyone, kept in the room for good.
+- **Controls:** click to capture the mouse. Mouse to look, left button fires. WASD moves, Shift sprints, Space jumps. R (or right button) reloads, 1–9 or the wheel picks a weapon, Q swaps back. E uses the station you stand at (E or Esc closes its panel). Enter chats, M mutes, H shows the controls. Esc frees the mouse and opens the pause menu, with Resume and Exit to lobby.
+- **The shared pool:** every kill pays into one pool for the whole camp: more for runners and brutes, a little extra for headshots, and a bonus for each wave held. Anyone can spend it at the camp's stations, which stand on the diagonals around the camp fire, with the lanes from the four gaps left open. Coins jump off a station's counter whenever someone buys there.
+  - **Armory**, the striped stall: nine weapons, each for the buyer only and kept in the room for good: pistol, SMG, shotgun, rifle, flamethrower, marksman rifle, grenade launcher, minigun and railgun. Its panel also switches between the ones you own (1–9 and the wheel work anywhere).
+  - **Upgrade bench**: team upgrades for everyone, kept in the room for good.
     - **Endless:** Hollow points (×1.25 damage per level), Bounty (×1.25 money) and Legion (×1.3 kill worth toward the billion).
     - **Capped:**
       - Split shot: up to four extra rounds fanned out per trigger pull.
@@ -215,10 +215,13 @@ The room wins when it has put down **one billion zombies**, counted across every
       - Lucky strikes: up to 48% chance of a 4× crit.
       - Quick hands: fire, reload and swap faster.
       - Thick skin: more health and faster healing.
-  - Supplies: Second wind revives everyone who is down, and Mortar strike shells the horde. Both scale with the wave.
+  - **Supply tent**, with a medic chest and a field radio: Second wind revives everyone who is down, and Mortar strike shells the horde. Both scale with the wave.
+  - **Wave clock**, a tower with a clock on both faces: wind it to call the next wave.
 
-  The shop also shows how much each player has spent this stand.
-- **Waves:** between waves the camp waits as long as it likes to shop. Anyone can wind the wall clock on the back of the stall (walk up to it and press E), and the next wave comes 3 seconds later. Each wave sends more zombies, scaled to the number of players, and their swings hit 10% harder per wave. Shamblers come first, then runners from wave 2 and brutes from wave 4. Downed players get back up when the wave is held. Three things keep the horde from just walking into the guns:
+  Every panel shows how much each player has spent this stand.
+
+  **Interaction:** every station is a *spot* with a position, a reach and a prompt (`Spot` in `game.ts`). Station names float over them nearby. When you are in reach of one (the one you face wins if several are), its name lights up with the key, the ground under it glows, and the HUD prompts what E does there, greyed out when it can't be used right now (the clock during a wave, say). Anything new a player can use goes into the same list.
+- **Waves:** between waves the camp waits as long as it likes to shop. Anyone can wind the wave clock (walk up to it and press E), and the next wave comes 3 seconds later. Each wave sends more zombies, scaled to the number of players, and their swings hit 10% harder per wave. Shamblers come first, then runners from wave 2 and brutes from wave 4. Downed players get back up when the wave is held. Three things keep the horde from just walking into the guns:
   - Packs come from one side, then from two sides from wave 5 and three from wave 11, so someone has to watch your back.
   - From wave 4, burrowers dig out of the ground 14 to 22 m from a random player.
   - From wave 3, the last part of each wave is a surge: "The ground splits", and the zombies held back claw out of the earth in a ring 9 to 15 m around the team.

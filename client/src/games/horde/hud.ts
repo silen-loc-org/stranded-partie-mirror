@@ -1,10 +1,18 @@
 // HTML overlay for Pale Horde: the billion counter, the shared pool, wave
-// status, power-ups, streaks, team, weapon, the camp shop, the clock prompt, feed, chat,
-// banners, the victory screen and the controls.
+// status, power-ups, streaks, team, weapon, the station panels (armory,
+// upgrade bench, supply tent), the E prompt, feed, chat, banners, the victory
+// screen and the controls.
 
-import { COMBO_MS, GOAL, Item, POWERS, SUPPLIES, UPGRADES, Up, WEAPONS, ashMul, comboMul, damageMul, fmt, handsMul, money } from "./data";
+import { COMBO_MS, GOAL, Item, POWERS, STATIONS, SUPPLIES, Station, UPGRADES, Up, WEAPONS, ashMul, comboMul, damageMul, fmt, handsMul, money } from "./data";
 import { esc, type Game } from "./game";
 import { PFlag, Phase } from "./wire";
+
+/** What each station's panel says under its name. */
+const PANEL_BLURB: Partial<Record<Station, string>> = {
+  [Station.Armory]: "Weapons are for whoever buys them and stay yours in this room. Every kill feeds one pool the whole camp shares, so whatever you buy comes out of everyone's money.",
+  [Station.Bench]: "Upgrades are for the whole team and kept for good in this room, through every fallen stand. Talk it over: they come out of everyone's pool.",
+  [Station.Supply]: "Supplies are used up at once and priced by the wave. A second wind brings back everyone who is down; a mortar strike shells the horde.",
+};
 
 export class Hud {
   private el: HTMLElement;
@@ -103,8 +111,8 @@ export class Hud {
         <div class="hz-shop-card">
           <header>
             <div>
-              <h2>Camp shop</h2>
-              <p>Every kill feeds one pool that the whole camp shares. Whatever anyone buys comes out of everyone's money, so talk it over. When you are ready, wind the clock behind the stall to call the next wave.</p>
+              <h2 class="hz-shop-title"></h2>
+              <p class="hz-shop-blurb"></p>
             </div>
             <div class="hz-shop-pool"></div>
             <button class="hz-btn hz-shop-close" title="Close (E or Esc)">Close · E</button>
@@ -117,7 +125,7 @@ export class Hud {
           <h2>Pale Horde</h2>
           <p>Click to take aim. The horde walks out of the fog beyond the standing stones. Put down one billion of them, together.</p>
           <label>Mouse sensitivity <input type="range" class="hz-sens" min="0.0006" max="0.006" step="0.0002" /></label>
-          <small>E shop · Enter chat · H controls · Esc frees the mouse</small>
+          <small>E use a station · Enter chat · H controls · Esc frees the mouse</small>
           <div class="hz-pause-actions">
             <button class="hz-btn hz-resume">Resume</button>
             <button class="hz-btn hz-leave" title="Back to the lobby. The room keeps its progress.">Exit to lobby</button>
@@ -131,11 +139,12 @@ export class Hud {
           <dt>WASD</dt><dd>Move · Shift sprints · Space jumps</dd>
           <dt>R / right button</dt><dd>Reload</dd>
           <dt>1–9 / wheel</dt><dd>Pick a weapon you own · Q swaps back</dd>
-          <dt>E</dt><dd>Open the shop · at the clock behind the stall, start the next wave</dd>
+          <dt>E</dt><dd>Use the station you stand at · E or Esc closes it again</dd>
           <dt>Enter</dt><dd>Chat</dd>
           <dt>M</dt><dd>Mute</dd>
         </dl>
         <p>The room wins at one billion kills. Deeper waves are tougher, but every body there counts for more of the billion and pays more.</p>
+        <p>The camp has four stations round the fire. The <b>armory</b> sells weapons, the <b>upgrade bench</b> team upgrades and the <b>supply tent</b> second winds and mortar strikes. Wind the <b>wave clock</b> to call the next wave.</p>
         <p>Kills pay into one shared pool. Anyone can spend it on weapons for themselves, on upgrades for the whole team, or on supplies. Upgrades like split shot, chain lightning, blast rounds and sentries stack up into chaos.</p>
         <p>Glowing power-ups drop from the horde: walk over them. Quick kills build a streak that pays more.</p>
         <p>When everyone is down the stand falls and the horde starts again from wave zero, but the room keeps the pool, every upgrade and every weapon. Each fall also leaves <b>ash</b>: +10% damage, money and kill worth, forever.</p>
@@ -180,7 +189,7 @@ export class Hud {
       game.requestLock();
     });
     q(".hz-help-btn").addEventListener("click", () => this.toggleHelp());
-    q(".hz-shop-close").addEventListener("click", () => game.toggleShop(false));
+    q(".hz-shop-close").addEventListener("click", () => game.openPanel(null));
     this.pause.addEventListener("mousedown", (e) => {
       if ((e.target as HTMLElement).closest("input, button")) return;
       game.audio.unlock();
@@ -197,7 +206,7 @@ export class Hud {
       else game.equip(Number(b.dataset.equip), game.net.now());
     });
     this.shop.addEventListener("mousedown", (e) => {
-      if (e.target === this.shop) game.toggleShop(false);
+      if (e.target === this.shop) game.openPanel(null);
     });
     let seenHelp = false;
     try {
@@ -243,10 +252,14 @@ export class Hud {
     if (!this.game.shopOpen) this.game.requestLock();
   }
 
-  showShop(open: boolean): void {
-    this.shop.classList.toggle("open", open);
+  /** Open the panel of a station (null closes it). */
+  showPanel(id: Station | null): void {
+    this.shop.classList.toggle("open", id !== null);
     this.shopKey = "";
-    if (open) this.help.classList.remove("open");
+    if (id === null) return;
+    this.help.classList.remove("open");
+    this.shop.querySelector(".hz-shop-title")!.textContent = STATIONS[id].name;
+    this.shop.querySelector(".hz-shop-blurb")!.textContent = PANEL_BLURB[id] ?? "";
   }
 
   announce(title: string, sub: string): void {
@@ -348,13 +361,16 @@ export class Hud {
       this.ammoKey = ammoHtml;
       this.ammo.innerHTML = ammoHtml;
     }
-    const wind = game.nearClock && game.canWind;
-    this.prompt.classList.toggle("on", wind);
-    if (wind) {
-      const promptHtml = `<kbd>E</kbd> Wind the clock · start wave ${w.wave + 1}`;
+    // The prompt for the spot in reach: "E  Upgrades", greyed when E would do nothing.
+    const spot = game.shopOpen ? null : game.focus;
+    const p = spot?.prompt();
+    this.prompt.classList.toggle("on", !!p);
+    if (p && spot) {
+      const promptHtml = `<span class="hz-prompt-where">${esc(spot.name)}</span>${p.ok ? "<kbd>E</kbd>" : ""}${esc(p.text)}`;
       if (promptHtml !== this.promptKey) {
         this.promptKey = promptHtml;
         this.prompt.innerHTML = promptHtml;
+        this.prompt.classList.toggle("off", !p.ok);
       }
     }
     this.pause.classList.toggle("open", !game.locked && !game.shopOpen && !game.typing && !this.win.classList.contains("open"));
@@ -378,7 +394,7 @@ export class Hud {
     if (!game.synced) this.wave.innerHTML = `<b>Joining…</b>`;
     else if (w.phase === Phase.Wave) this.wave.innerHTML = `<b>Wave ${w.wave}</b><span>${w.left} remain</span>`;
     else if (w.phase === Phase.Break && w.phaseEnd) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave + 1}` : "First wave"} in ${secs}s</b><span>The clock has struck</span>`;
-    else if (w.phase === Phase.Break) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave} held` : "Getting ready"}</b><span>Shop with E · wind the clock behind the stall to start wave ${w.wave + 1}</span>`;
+    else if (w.phase === Phase.Break) this.wave.innerHTML = `<b>${w.wave ? `Wave ${w.wave} held` : "Getting ready"}</b><span>Spend at the stations · wind the wave clock to start wave ${w.wave + 1}</span>`;
     else this.wave.innerHTML = `<b>The camp has fallen</b><span>Back to wave zero in ${secs}s</span>`;
     const worth = game.worthNow(Math.max(1, w.wave));
     this.goalSub.innerHTML = [
@@ -424,7 +440,8 @@ export class Hud {
     const game = this.game;
     const w = game.world;
     const g = game.gun;
-    const key = [Math.round(w.pool), w.wave, w.phase, w.ash, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
+    const panel = game.panel;
+    const key = [panel, Math.round(w.pool), w.wave, w.phase, w.ash, w.upgrades.join(","), [...g.owned].join(","), g.id, [...game.spent.values()].map((s) => s.amount).join(",")].join("|");
     if (key === this.shopKey) return;
     this.shopKey = key;
     this.shopPool.innerHTML = `<small>shared pool</small><b>${money(w.pool)}</b>`;
@@ -478,12 +495,21 @@ export class Hud {
     const ledger = spent.length
       ? spent.map((s) => `<li><span>${esc(s.name)}</span><b class="hz-cash">${money(s.amount)}</b></li>`).join("")
       : `<li class="muted">Nobody has spent anything this stand.</li>`;
-    this.shopBody.innerHTML = `
-      <section><h3>Team upgrades <small>for everyone, kept for good in this room</small></h3><div class="hz-grid">${upgrades}</div></section>
-      <section><h3>Weapons <small>for you</small></h3><div class="hz-grid">${weapons}</div></section>
-      <div class="hz-shop-foot">
-        <section><h3>Supplies</h3><div class="hz-grid two">${supplies}</div></section>
-        <section class="hz-ledger"><h3>Spent this stand</h3><ul>${ledger}</ul></section>
-      </div>`;
+    const ledgerHtml = `<section class="hz-ledger"><h3>Spent this stand</h3><ul>${ledger}</ul></section>`;
+    if (panel === Station.Armory) {
+      this.shopBody.innerHTML = `
+        <section><h3>Weapons <small>for you, kept for good in this room · 1–9 switches anywhere</small></h3><div class="hz-grid">${weapons}</div></section>
+        <div class="hz-shop-foot">${ledgerHtml}</div>`;
+    } else if (panel === Station.Bench) {
+      this.shopBody.innerHTML = `
+        <section><h3>Team upgrades <small>for everyone, kept for good in this room</small></h3><div class="hz-grid">${upgrades}</div></section>
+        <div class="hz-shop-foot">${ledgerHtml}</div>`;
+    } else {
+      this.shopBody.innerHTML = `
+        <div class="hz-shop-foot">
+          <section><h3>Supplies <small>priced by the wave</small></h3><div class="hz-grid two">${supplies}</div></section>
+          ${ledgerHtml}
+        </div>`;
+    }
   }
 }

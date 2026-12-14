@@ -19,12 +19,62 @@ export const CAMP_R = 12;
 /** Fog density: how fast the field fades into the mauve haze. */
 export const FOG = 0.0105;
 export const START_POOL = 500;
-/** Seconds between waves (the shopping break). */
 /** Seconds between someone winding the clock and the wave coming out of the fog. */
 export const COUNTDOWN_S = 3;
-/** The wall clock on the back of the shop stall: wind it (E) to start the next wave. */
-export const CLOCK = { x: 0, z: -1.5, reach: 1.5 };
 export const OVER_S = 10;
+
+// ---- the camp's stations ---------------------------------------------------------------
+//
+// Each job has its own place in the camp, on the diagonals between the four
+// gaps in the sandbags, facing the fire in the middle. Walk up to one and press
+// E. The lanes from the gaps to the fire stay open.
+
+export const enum Station {
+  /** Buy weapons and switch between the ones you own. */
+  Armory = 0,
+  /** Team upgrades. */
+  Bench = 1,
+  /** Second wind and mortar strikes. */
+  Supply = 2,
+  /** Wind it to call the next wave. */
+  Clock = 3,
+}
+
+export interface StationDef {
+  id: Station;
+  name: string;
+  /** What E does there, for the prompt. */
+  verb: string;
+  x: number;
+  z: number;
+  /** Turn about Y (as `rotateY` takes it), so the front (local +z) faces the fire. */
+  rot: number;
+  /** How close a player must be to its middle to use it. */
+  reach: number;
+  /** Height of its floating name. */
+  labelY: number;
+}
+
+const station = (id: Station, name: string, verb: string, a: number, r: number, reach: number, labelY: number): StationDef => {
+  const x = Math.cos(a) * r;
+  const z = Math.sin(a) * r;
+  return { id, name, verb, x, z, rot: Math.atan2(-x, -z), reach, labelY };
+};
+
+const D = Math.PI / 4;
+export const STATIONS: StationDef[] = [
+  station(Station.Armory, "Armory", "Weapons", -3 * D, 6.4, 3.0, 3.6),
+  station(Station.Bench, "Upgrade bench", "Upgrades", -D, 6.4, 2.7, 2.6),
+  station(Station.Supply, "Supply tent", "Supplies", 3 * D, 6.4, 2.8, 2.7),
+  station(Station.Clock, "Wave clock", "Wind the clock", D, 6.4, 2.4, 5.2),
+];
+
+/** A point in a station's own frame (x right, z toward the fire) in the world. */
+export function stationPoint(st: StationDef, lx: number, ly: number, lz: number): [number, number, number] {
+  const c = Math.cos(st.rot);
+  const s = Math.sin(st.rot);
+  return [st.x + lx * c + lz * s, ly, st.z - lx * s + lz * c];
+}
 
 // ---- weapons -------------------------------------------------------------------
 
@@ -341,10 +391,12 @@ export const CHAIN_RANGE = 7;
 export const SENTRY_MS = 380;
 export const SENTRY_RANGE = 55;
 
-/** Where the sentries stand, in order of purchase. */
+/** Where the sentries stand, in order of purchase: the four diagonals behind the stations, then the east and west lanes. */
+const SENTRY_A = [45, 225, 135, 315, 0, 180];
 export function sentryPos(i: number): [number, number] {
-  const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
-  return [Math.cos(a) * 4.6, Math.sin(a) * 4.6];
+  const a = (SENTRY_A[i % 6] * Math.PI) / 180;
+  const r = i < 4 ? 9.2 : 8.2;
+  return [Math.cos(a) * r, Math.sin(a) * r];
 }
 
 export function itemName(id: number): string {
@@ -521,8 +573,19 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
   };
   const offRoad = (x: number, z: number, margin: number) => z < CAMP_R || Math.abs(x - roadX(z)) > ROAD_W + margin;
 
-  // The shop stall in the middle of the camp, with the wall clock on its back.
-  obstacles.push({ x: 0, z: 0, r: 1.5, h: 2.4 });
+  // The fire pit in the middle of the camp: low enough to shoot over.
+  obstacles.push({ x: 0, z: 0, r: 0.85, h: 0.45 });
+  // The stations around it.
+  for (const st of STATIONS) {
+    const at = (lx: number, lz: number) => stationPoint(st, lx, 0, lz);
+    if (st.id === Station.Armory) obstacles.push({ x: st.x, z: st.z, r: 1.5, h: 2.6 });
+    else if (st.id === Station.Bench) for (const lx of [-0.6, 0.6]) {
+      const [x, , z] = at(lx, -0.1);
+      obstacles.push({ x, z, r: 0.65, h: 1.1 });
+    }
+    else if (st.id === Station.Supply) obstacles.push({ x: st.x, z: st.z, r: 1.35, h: 2.0 });
+    else obstacles.push({ x: st.x, z: st.z, r: 0.95, h: 5.5 });
+  }
   // A broken ring of sandbags with four gaps, one toward each point of the compass.
   const BAGS = 28;
   for (let i = 0; i < BAGS; i++) {
@@ -537,9 +600,9 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
     props.push({ kind: "lantern", x, z, rot: 0, s: 1 });
     obstacles.push({ x, z, r: 0.2, h: 2.6 });
   }
-  // Crates of supplies between the stall and the sandbags, with room to walk all
-  // the way round them: a pocket against the sandbags would be a hiding spot.
-  const crates: [number, number, number][] = [[3.4, -4.2, 0.3], [-4.4, 3.4, 1.1], [4.6, 3.8, 0.7], [-3.6, -4.6, 2.2], [7.4, -1.6, 0.4], [-7.2, 1.2, 1.9]];
+  // Crates of supplies beside the stations, with room to walk all the way round
+  // them: a pocket against the sandbags would be a hiding spot.
+  const crates: [number, number, number][] = [[-7.4, -2.6, 0.3], [2.6, -7.4, 1.1], [7.4, 2.6, 0.7], [-2.6, 7.4, 2.2]];
   for (const [x, z, rot] of crates) {
     props.push({ kind: "crate", x, z, rot, s: 1 });
     obstacles.push({ x, z, r: 0.75, h: 1 });

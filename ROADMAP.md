@@ -6,27 +6,14 @@ Planned work. Each item has a goal and a list of smaller tasks. Tick them off as
 
 Code lives in `client/src/games/horde/`. Keep the netcode rules in mind for every item. The relay has no game logic, and the host runs the world in `sim.ts`. Anything the horde can touch (walls, barriers, machines, totems) is host state. It goes out in the snapshot or as its own event in `wire.ts`, and anything that should outlast a stand is saved in shared room state.
 
-Suggested order. Stations first, because the base, the tree and the roles all build on them:
+Suggested order. The upgrade tree comes before the base, because the base's pieces are bought in it:
 
-1. [Stations and interaction prompts](#stations-and-interaction-prompts)
-2. [Sky turns only during a wave](#sky-turns-only-during-a-wave)
-3. [Upgrade tree](#upgrade-tree)
-4. [Base building](#base-building)
-5. [More zombie types](#more-zombie-types)
-6. [Roles](#roles)
-7. [More detail](#more-detail)
-
-### Stations and interaction prompts
-
-The stall does everything now: weapons, upgrades and the wall clock on its back. Split it up and make every station tell players how to use it.
-
-- [ ] **Armory**: switching and buying weapons.
-- [ ] **Upgrade bench**: opens the upgrade tree.
-- [ ] **Wave clock**: its own post or tower; wind it to start the next wave.
-- [ ] Move supplies (Second wind, Mortar strike) to whichever station fits, or give them their own.
-- [ ] Shared interaction system: each station has a position, reach and label. When a player is in reach, show a prompt such as "Press E: Upgrades" on the HUD (or floating over the station) and highlight the station.
-- [ ] Use the same system for everything new below: barriers to repair, the sniper nest, totems, machines.
-- [ ] Update the controls help (H) and the README.
+1. [Sky turns only during a wave](#sky-turns-only-during-a-wave)
+2. [Upgrade tree](#upgrade-tree)
+3. [Base building](#base-building)
+4. [More zombie types](#more-zombie-types)
+5. [Roles](#roles)
+6. [More detail](#more-detail)
 
 ### Sky turns only during a wave
 

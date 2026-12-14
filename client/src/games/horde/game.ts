@@ -19,7 +19,7 @@ import { Audio, type Sfx } from "./audio";
 import {
   BOUND_R, CHAIN_RANGE, COUNTDOWN_S, EYE, GRAVITY, Item, JUMP, Kind, PLAYER_R, POWERS, Power, SPRINT, STATIONS, SUPPLIES, Station,
   UPGRADE_SLOTS, Up, WALK, WEAPONS, ZKind, ZOMBIES, ashMul, colorFor, comboMul, critChance, damageMul, fmt, handsMul, healDelay,
-  hitSpheres, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
+  hitSpheres, zombieHeight, insideObstacle, itemName, legionMul, maxHp, mendMul, money, rallyS, rayObstacles, regen, resolve, sentryPos, unlocked,
   upgradeOf, worthAt, BASE, Branch, GAS_MS, GAS_R, armoured, gasDps, GEAR, Gear, OVERDRIVE_MS, ROLES, Role, SPEC_DAMAGE, SPEC_RELOAD,
   WITCH_AURA, WITCH_HEAL, roleOpen, GATES, NEST, floorAt, gateBuilt, keepOnNest, onNest, setBase,
   type Gate, type StationDef, type Weapon,
@@ -1442,10 +1442,10 @@ export class Game {
       const px = cx - d.x * along;
       const py = cy - d.y * along;
       const pz = cz - d.z * along;
-      if (px * px + py * py + pz * pz > 4 * def.size * def.size) continue;
+      if (px * px + py * py + pz * pz > 5 * def.size * def.size) continue;
       let best = Infinity;
       let head = false;
-      for (const s of hitSpheres(z.kind, z.x, z.z, z.yaw)) {
+      for (const s of hitSpheres(z.kind, z.x, z.z, z.yaw, zombieHeight(z.id))) {
         const t = raySphere(o, d, s.x, s.y + this.riseOffset(z), s.z, s.r * 1.08);
         if (t < best) {
           best = t;

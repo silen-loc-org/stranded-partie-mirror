@@ -829,7 +829,7 @@ export interface Obstacle {
 
 export type PropKind =
   | "tree" | "rock" | "stone" | "lantern" | "sandbag" | "crate" | "tuft" | "post"
-  | "ruin" | "bank" | "tower" | "cart" | "sign";
+  | "ruin" | "bank" | "tower" | "cart" | "sign" | "barrel" | "sacks" | "woodpile" | "bedroll";
 
 export interface Prop {
   kind: PropKind;
@@ -923,6 +923,38 @@ function buildMap(): { props: Prop[]; obstacles: Obstacle[] } {
   for (const [x, z, rot] of crates) {
     props.push({ kind: "crate", x, z, rot, s: 1 });
     obstacles.push({ x, z, r: 0.75, h: 1 });
+  }
+
+  // Camp clutter. Anything solid stands against a station so it leaves no pocket to hide in,
+  // and the bedrolls round the fire lie flat. Fixed values, so the map's random sequence is untouched.
+  {
+    const near = (st: StationDef, lx: number, lz: number) => stationPoint(st, lx, 0, lz);
+    const sup = STATIONS[Station.Supply];
+    for (const [lx, lz, rot] of [[1.78, -0.25, 0.3], [2.02, 0.5, 1.9], [1.45, 0.8, 4.1]]) {
+      const [x, , z] = near(sup, lx, lz);
+      props.push({ kind: "barrel", x, z, rot, s: 1 });
+      obstacles.push({ x, z, r: 0.36, h: 1.0 });
+    }
+    {
+      const [x, , z] = near(sup, -1.75, 0.15);
+      props.push({ kind: "sacks", x, z, rot: sup.rot + 0.4, s: 1 });
+      obstacles.push({ x, z, r: 0.5, h: 0.7 });
+    }
+    const arm = STATIONS[Station.Armory];
+    {
+      const [x, , z] = near(arm, -2.1, 0.1);
+      props.push({ kind: "woodpile", x, z, rot: arm.rot + Math.PI / 2, s: 1 });
+      for (const k of [-0.55, 0.55]) {
+        const [ox, , oz] = near(arm, -2.1, 0.1 + k);
+        obstacles.push({ x: ox, z: oz, r: 0.45, h: 0.9 });
+      }
+      // The chopping block at the end toward the fire.
+      const [bx, , bz] = near(arm, -2.1, 1.35);
+      obstacles.push({ x: bx, z: bz, r: 0.3, h: 0.5 });
+    }
+    for (const a of [1.45, 3.45, 5.4]) {
+      props.push({ kind: "bedroll", x: Math.cos(a) * 3.3, z: Math.sin(a) * 3.3, rot: -a + Math.PI / 2, s: 1 });
+    }
   }
 
   // The road: a signpost by the south gap and a broken cart further out.
@@ -1318,9 +1350,50 @@ export function money(n: number): string {
 }
 
 /** Hit spheres of a zombie standing at (x, z) facing `yaw`: hips, chest and head. */
-export function hitSpheres(kind: ZKind, x: number, z: number, yaw: number): { x: number; y: number; z: number; r: number; head: boolean }[] {
+/**
+ * How one zombie looks apart from its kind, worked out from its id so every client draws
+ * the same body with nothing sent: height, hair, its own trousers, maybe a lost arm or a hanging jaw.
+ */
+export interface ZombieLook {
+  /** Height, as a multiple of its kind's size (0.88 to 1.12). */
+  h: number;
+  /** 0 bald, 1 tufts, 2 long, 3 cropped. */
+  hair: number;
+  hairC: string;
+  /** The side of a lost arm (-1 or 1), or 0. */
+  arm: number;
+  jaw: boolean;
+  pants: string;
+}
+
+const HAIR = ["#2a2420", "#5a4232", "#8a8478", "#7a3e26"];
+const PANTS = ["#3a3a46", "#4a4234", "#2e3a40", "#54463c", "#3c3030", "#4a4a3a"];
+
+function lookHash(id: number): number {
+  let h = Math.imul(id + 1, 0x9e3779b1) >>> 0;
+  h ^= h >>> 15;
+  h = Math.imul(h, 0x85ebca77) >>> 0;
+  return (h ^ (h >>> 13)) >>> 0;
+}
+
+export const zombieHeight = (id: number): number => 0.88 + ((lookHash(id) & 255) / 255) * 0.24;
+
+export function zombieLook(id: number): ZombieLook {
+  const h = lookHash(id);
+  return {
+    h: zombieHeight(id),
+    hair: (h >>> 8) & 3,
+    hairC: HAIR[(h >>> 10) & 3],
+    arm: ((h >>> 12) & 7) === 0 ? ((h >>> 15) & 1 ? 1 : -1) : 0,
+    jaw: ((h >>> 16) & 7) === 0,
+    pants: PANTS[(h >>> 19) % PANTS.length],
+  };
+}
+
+/** Where a zombie can be hit. `k` is its own height (see `zombieHeight`). */
+export function hitSpheres(kind: ZKind, x: number, z: number, yaw: number, k = 1): { x: number; y: number; z: number; r: number; head: boolean }[] {
   const d = ZOMBIES[kind];
-  const s = d.size;
+  const s = d.size * k;
   const fx = Math.sin(yaw);
   const fz = -Math.cos(yaw);
   const hip = (d.hip ?? 0.95) * s;

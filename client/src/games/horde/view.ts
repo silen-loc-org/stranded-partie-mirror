@@ -15,7 +15,7 @@ import {
 } from "../arcana3d/gl";
 import {
   BASE, BOUND_R, CAMP_R, DITCH, EYE, FOG, GATES, Kind, LANTERNS, MAP, NEST, POWERS, ROAD_W, RUINS, STAKES, STATIONS, STEP_H, Station,
-  GAS_R, GEAR, Gear, ROLES, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
+  GAS_R, GEAR, Gear, ROLES, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, zombieLook, type ZombieLook, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
@@ -609,7 +609,7 @@ export class View {
   private fireAcc = 0;
   private sun: Vec3;
   private lightDir: Vec3;
-  private zcol = new Map<number, { skin: Vec3; cloth: Vec3; pants: Vec3; eyes: Vec3 }>();
+  private zcol = new Map<number, ZPalette>();
   private ro: ResizeObserver;
 
   constructor(
@@ -845,6 +845,72 @@ export class View {
           g.box(at(base, 0, 1.0, 0, 1.14, 0.06, 0.2), dark);
           // Bundles of cash.
           for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.3, 1.08, 0.25, 0.26, 0.1, 0.14), rgb(k % 2 ? "#9bbf7e" : "#c8dca8"));
+          // A shovel or a pick left leaning on some of them.
+          if (p.rot > 1) {
+            const m = rotateZ(translate(clone(base), 0.66, 0, -0.2), 0.32);
+            g.box(at(m, 0, 0.72, 0, 0.045, 1.2, 0.045), rgb("#8a6a48"));
+            g.box(at(m, 0, 0.16, 0, 0.2, 0.26, 0.03), rgb("#6d6a6e"));
+            g.box(at(m, 0, 1.33, 0, 0.16, 0.04, 0.04), rgb("#5a4632"));
+          } else if (p.rot < 0.5) {
+            const m = rotateX(translate(clone(base), 0.1, 0, 0.62), -0.3);
+            g.box(at(m, 0, 0.6, 0, 0.05, 1.2, 0.05), rgb("#8a6a48"));
+            g.box(at(m, 0, 1.18, 0, 0.62, 0.07, 0.06), rgb("#5f5c62"));
+          }
+          break;
+        }
+        case "barrel": {
+          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+          const wood = rgb(["#6b4a32", "#5e4130", "#4f5a4a"][Math.floor(lr() * 3)]);
+          const iron = rgb("#2f2a2a");
+          g.add(frustumTris(10, 1), scale(clone(base), 0.34, 0.95, 0.34), wood, 0, [0, 0.5, 0]);
+          g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.3, 0), 0.37, 0.36, 0.37), shade(wood, 1.06), 0, [0, 0.5, 0]);
+          for (const y of [0.14, 0.78]) g.add(frustumTris(10, 1), scale(translate(clone(base), 0, y, 0), 0.355, 0.06, 0.355), iron, 0, [0, 0.5, 0]);
+          g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.94, 0), 0.3, 0.025, 0.3), shade(wood, 0.7), 0, [0, 0.5, 0]);
+          break;
+        }
+        case "sacks": {
+          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+          const cloth = ["#a08f6c", "#94845f", "#b3a27c"];
+          for (const [x, y, z, r] of [[-0.3, 0.17, 0, 0.2], [0.3, 0.17, 0.05, -0.3], [0, 0.17, 0.42, 1.4], [0.02, 0.45, 0.12, 0.5]]) {
+            const m = rotateY(translate(clone(base), x, y, z), r);
+            g.add(blobTris(3, 6, lr, 0.18), scale(m, 0.36, 0.2, 0.26), rgb(cloth[Math.floor(lr() * 3)]));
+            g.box(at(m, 0.3, 0.04, 0, 0.1, 0.08, 0.1), rgb("#6a5a40"));
+          }
+          break;
+        }
+        case "woodpile": {
+          // Split logs stacked between two pairs of stakes, and a chopping block with the axe in it.
+          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+          const logs = ["#5a4030", "#6b4a32", "#4e3826"];
+          for (let row = 0; row < 3; row++) {
+            const n = 5 - row;
+            for (let k = 0; k < n; k++) {
+              const z = (k - (n - 1) / 2) * 0.27;
+              const len = 1.7 + lr() * 0.2;
+              const m = rotateZ(translate(clone(base), len / 2 + (lr() - 0.5) * 0.12, 0.13 + row * 0.235, z), Math.PI / 2);
+              g.add(frustumTris(7, 1), scale(m, 0.13, len, 0.13), rgb(logs[Math.floor(lr() * 3)]), 0, [0, 0.5, 0]);
+            }
+          }
+          for (const x of [-0.95, 0.95]) for (const z of [-0.72, 0.72]) g.box(at(base, x, 0.45, z, 0.08, 0.9, 0.08), rgb("#3e2c20"));
+          const block = translate(clone(base), -1.25, 0, 0);
+          g.add(frustumTris(9, 0.92), scale(clone(block), 0.3, 0.48, 0.3), rgb("#6e5038"), 0, [0, 0.5, 0]);
+          g.add(frustumTris(9, 1), scale(translate(clone(block), 0, 0.48, 0), 0.276, 0.01, 0.276), rgb("#b08a5c"), 0, [0, 0.5, 0]);
+          const axe = rotateZ(translate(clone(block), 0.02, 0.5, 0), -0.55);
+          g.box(at(axe, 0, 0.32, 0, 0.045, 0.66, 0.045), rgb("#8a6a48"));
+          g.box(at(axe, 0.06, 0.07, 0, 0.17, 0.13, 0.035), rgb("#6d6a6e"));
+          // Splinters and a split log on the ground.
+          for (let k = 0; k < 4; k++) g.box(at(rotateY(clone(block), lr() * 6), -0.45 - lr() * 0.2, 0.02, (lr() - 0.5) * 0.6, 0.18, 0.03, 0.05), rgb("#9a7650"));
+          break;
+        }
+        case "bedroll": {
+          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+          const wool = rgb(["#7a3b3b", "#4d5e46", "#4a506e", "#7a6a3e"][Math.floor(lr() * 4)]);
+          g.box(at(base, 0, 0.05, 0, 0.78, 0.1, 1.85), shade(wool, 0.8));
+          g.box(at(base, 0.04, 0.12, 0.25, 0.74, 0.06, 1.2), wool);
+          // The turned-back corner and the rolled pillow.
+          g.box(at(rotateY(clone(base), 0.2), 0.12, 0.16, -0.3, 0.5, 0.04, 0.4), shade(wool, 1.2));
+          const pillow = rotateZ(translate(clone(base), 0.36, 0.13, -0.78), Math.PI / 2);
+          g.add(frustumTris(7, 1), scale(pillow, 0.12, 0.72, 0.12), rgb("#c8b896"), 0, [0, 0.5, 0]);
           break;
         }
         case "post": {
@@ -960,6 +1026,20 @@ export class View {
       g.box(at(m, 0, 0, 0, 1.15, 0.14, 0.16), rgb("#3e2c20"));
     }
     for (let k = 0; k < 6; k++) g.box(at(rotateY(identity(), k), (rnd() - 0.5) * 0.6, 0.06, (rnd() - 0.5) * 0.6, 0.14, 0.08, 0.14), rgb("#ff8a3d"), 1);
+    // A cooking pot hung from a tripod over the flames.
+    const apex = 1.55;
+    for (let k = 0; k < 3; k++) {
+      const a = Math.PI / 2 + (k * Math.PI * 2) / 3;
+      const t = Math.atan2(1.05, apex);
+      const m = rotateZ(rotateY(translate(identity(), Math.cos(a) * 1.05, 0, Math.sin(a) * 1.05), Math.PI - a), -t);
+      g.box(at(m, 0, Math.hypot(1.05, apex) / 2, 0, 0.06, Math.hypot(1.05, apex), 0.06), rgb("#3e2c20"));
+    }
+    g.box(at(identity(), 0, (apex + 1.0) / 2, 0, 0.02, apex - 1.0, 0.02), rgb("#2a2622"));
+    const pot = translate(identity(), 0, 0.64, 0);
+    g.add(frustumTris(10, 1.12), scale(clone(pot), 0.22, 0.32, 0.22), rgb("#2a2622"), 0, [0, 0.5, 0]);
+    g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.3, 0), 0.265, 0.04, 0.265), rgb("#3a3430"), 0, [0, 0.5, 0]);
+    g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.27, 0), 0.23, 0.02, 0.23), rgb("#8a6a3a"), 0.25, [0, 0.5, 0]);
+    g.box(at(pot, 0, 0.36, 0, 0.5, 0.02, 0.02), rgb("#2a2622"));
     // Logs to sit on.
     for (const a of [0.4, 2.5, 4.4]) {
       const m = rotateY(translate(identity(), Math.cos(a) * 2.2, 0.2, Math.sin(a) * 2.2), -a + Math.PI / 2);
@@ -1841,7 +1921,7 @@ export class View {
     this.inst[o + 19] = e;
   }
 
-  private colorsOf(z: ZView): { skin: Vec3; cloth: Vec3; pants: Vec3; eyes: Vec3 } {
+  private colorsOf(z: ZView): ZPalette {
     const key = z.id * 16 + z.kind;
     let c = this.zcol.get(key);
     if (!c || this.zcol.size > 600) {
@@ -1849,7 +1929,8 @@ export class View {
       const def = ZOMBIES[z.kind];
       const h = (z.id * 2654435761) >>> 0;
       const cloth = rgb(def.cloth[h % def.cloth.length]);
-      c = { skin: rgb(def.skin[(h >>> 8) % def.skin.length]), cloth, pants: shade(cloth, 0.55), eyes: rgb(def.eyes) };
+      const look = zombieLook(z.id);
+      c = { skin: rgb(def.skin[(h >>> 8) % def.skin.length]), cloth, pants: rgb(look.pants), eyes: rgb(def.eyes), hair: rgb(look.hairC), look };
       this.zcol.set(key, c);
     }
     return c;
@@ -1858,12 +1939,13 @@ export class View {
   private drawZombie(z: ZView, now: number): void {
     const def = ZOMBIES[z.kind];
     if (!def) return;
-    const s = def.size;
     const dx = z.x - this.eyeV[0];
     const dz = z.z - this.eyeV[2];
     const dist = Math.hypot(dx, dz);
     if (dist > 260) return;
     const pal = this.colorsOf(z);
+    const look = pal.look;
+    const s = def.size * look.h;
     let fall = 0;
     let sink = 0;
     let dark = 0;
@@ -1903,8 +1985,21 @@ export class View {
     const tilt = k === ZKind.Screamer ? -0.45 - 0.15 * Math.sin(now / 160) : def.lean * 0.4;
     const hm = rotateX(rotateZ(translate(clone(tm), 0, 0.66 * s, 0), Math.sin(z.phase * 0.5 + z.id) * 0.18), tilt);
     this.push(at(hm, 0, 0.15 * s, 0, 0.27 * s, 0.3 * s, 0.27 * s), tint(pal.skin));
-    const mouth = k === ZKind.Screamer ? 0.12 : 0.045;
-    this.push(at(hm, 0, 0.06 * s, -0.135 * s, 0.13 * s, mouth * s, 0.02 * s), tint(INK));
+    if (look.jaw && k !== ZKind.Screamer) {
+      // A jaw hanging loose below a gaping mouth.
+      this.push(at(hm, 0, 0.03 * s, -0.135 * s, 0.13 * s, 0.1 * s, 0.02 * s), tint(INK));
+      this.push(at(hm, 0, -0.035 * s, -0.1 * s, 0.17 * s, 0.05 * s, 0.1 * s), tint(shade(pal.skin, 0.85)));
+    } else {
+      const mouth = k === ZKind.Screamer ? 0.12 : 0.045;
+      this.push(at(hm, 0, 0.06 * s, -0.135 * s, 0.13 * s, mouth * s, 0.02 * s), tint(INK));
+    }
+    // Hair: none, a tuft, long and lank, or cropped. Rams wear a helmet instead.
+    if (look.hair && k !== ZKind.Ram) {
+      const hc = tint(pal.hair);
+      if (look.hair === 1) this.push(at(hm, 0.07 * s, 0.32 * s, 0.03 * s, 0.1 * s, 0.07 * s, 0.12 * s), hc);
+      else if (look.hair === 2) this.push(at(hm, 0, 0.2 * s, 0.07 * s, 0.3 * s, 0.36 * s, 0.17 * s), hc);
+      else this.push(at(hm, 0, 0.31 * s, 0.01 * s, 0.285 * s, 0.05 * s, 0.285 * s), hc);
+    }
     // A torn, darker patch on the shirt.
     this.push(at(tm, 0.08 * s, 0.22 * s, -0.135 * s, 0.18 * s, 0.22 * s, 0.01 * s), tint(shade(pal.cloth, 0.6)));
     this.dressZombie(z, k, s, wide, tm, hm, tint, now);
@@ -1924,6 +2019,12 @@ export class View {
       const base = reach + (runner || crawler ? -side * sw * swing : Math.sin(z.phase * 0.5 + side) * swing);
       const a = base + (rake - base) * z.attack;
       const am = rotateZ(rotateX(translate(clone(tm), side * 0.3 * s * wide, 0.6 * s, 0), a), side * (k === ZKind.Screamer ? 0.5 : 0.1));
+      if (side === look.arm) {
+        // A torn sleeve and a stump where an arm was.
+        this.push(at(am, 0, -0.08 * s, 0, 0.15 * s * thick, 0.16 * s, 0.15 * s * thick), tint(pal.cloth));
+        this.push(at(am, 0, -0.18 * s, 0, 0.11 * s * thick, 0.06 * s, 0.11 * s * thick), tint(shade(pal.skin, 0.6)));
+        continue;
+      }
       this.push(at(am, 0, -0.32 * s, 0, 0.13 * s * thick, 0.66 * s, 0.13 * s * thick), tint(side < 0 ? pal.skin : shade(pal.skin, 0.92)));
     }
     if (!z.dying || fall < 1) this.frameDecals.push({ x: z.x, z: z.z, size: def.r * 1.7, rot: 0, c: INK, a: 0.35, kind: 0, born: 0 });
@@ -2507,6 +2608,15 @@ export class View {
     c.closePath();
     c.fill();
   }
+}
+
+interface ZPalette {
+  skin: Vec3;
+  cloth: Vec3;
+  pants: Vec3;
+  eyes: Vec3;
+  hair: Vec3;
+  look: ZombieLook;
 }
 
 function norm(v: Vec3): Vec3 {

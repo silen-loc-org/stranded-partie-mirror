@@ -232,9 +232,23 @@ async function showJoinQr(box: HTMLElement): Promise<void> {
     });
     if (!res.ok) throw new Error(String(res.status));
     const svg = await res.text();
+    // The same address the QR encodes, for sharing by message instead of by scan.
+    const link = `${location.origin}/#join=${token}`;
+    const linkInput = h("input", { class: "join-link", readonly: true, value: link, "aria-label": "Join link", onfocus: (e: Event) => (e.target as HTMLInputElement).select() });
+    const copy = h("button", { class: "link", onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        toast("Join link copied.");
+      } catch {
+        linkInput.select();
+        toast("Could not copy. The link is selected, so copy it by hand.");
+      }
+    } }, "copy link");
     box.replaceChildren(
       h("img", { class: "join-qr-img", alt: "QR code to join the party", src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}` }),
-      h("p", { class: "muted" }, "Scanning this joins without the entry code. Changing the entry code makes it stop working."),
+      h("p", { class: "muted" }, "Scanning this joins without the entry code, and so does the link below. Changing the entry code makes both stop working."),
+      linkInput,
+      copy,
     );
   } catch {
     box.replaceChildren(h("p", { class: "error" }, "Could not make the code. Try leaving and unlocking admin mode again."));

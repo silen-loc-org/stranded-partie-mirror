@@ -268,7 +268,9 @@ function dashboard(): void {
   const roomsOf = (game: GameModule) => [...rooms.values()].filter((r) => r.game === game.id);
   const playing = (game: GameModule) => roomsOf(game).reduce((sum, r) => sum + r.players, 0);
   const busiest = (game: GameModule) => roomsOf(game).filter((r) => r.players < (r.max ?? game.maxPlayers)).sort((a, b) => b.players - a.players)[0];
-  const quickPlay = (game: GameModule) => (location.hash = `#/play/${game.id}/${encodeURIComponent(busiest(game)?.room ?? "main")}`);
+  const quickPlay = (game: GameModule) => (location.hash = `#/play/${game.id}/${encodeURIComponent(game.solo ? "main" : (busiest(game)?.room ?? "main"))}`);
+  /** Games this browser may see: admin-only ones only while admin mode is on. */
+  const shownGames = () => GAMES.filter((g) => !g.adminOnly || n.admin);
 
   // Per-game parts that live room updates refresh. Rebuilt whenever the grid is.
   const lists = new Map<string, HTMLElement>();
@@ -336,14 +338,27 @@ function dashboard(): void {
     );
 
   const liveLine = (game: GameModule) => {
+    if (game.solo) return h("span", { class: "live-count" }, game.adminOnly ? "admins only" : "");
     const el = h("span", { class: "live-count" });
     lives.set(game.id, el);
     return el;
   };
 
-  const quickBtn = (game: GameModule, cls = "") => h("button", { class: cls, onclick: () => quickPlay(game) }, "Quick play");
+  const quickBtn = (game: GameModule, cls = "") => h("button", { class: cls, onclick: () => quickPlay(game) }, game.solo ? "Open" : "Quick play");
 
   const fullCard = (game: GameModule) => {
+    if (game.solo) {
+      return h(
+        "article",
+        { class: "card game-card" },
+        shot(game),
+        h("div", { class: "game-head" }, h("h2", {}, game.title), h("span", { class: "genre" }, game.genre)),
+        h("p", { class: "tagline" }, game.tagline),
+        h("p", { class: "muted" }, game.description),
+        h("div", { class: "chips" }, ...game.controls.map(([k, v]) => h("span", { class: "chip" }, h("kbd", {}, k), ` ${v}`))),
+        h("div", { class: "actions" }, quickBtn(game), liveLine(game)),
+      );
+    }
     const list = h("ul", { class: "rooms" });
     lists.set(game.id, list);
     const roomInput = h("input", { placeholder: "New room name", maxlength: 32, pattern: "[A-Za-z0-9 _\\-]+" });
@@ -482,7 +497,7 @@ function dashboard(): void {
     lists.clear();
     lives.clear();
     const byName = (a: GameModule, b: GameModule) => a.title.localeCompare(b.title);
-    const shown = GAMES.filter(matches).sort(sort === "busy" ? (a, b) => playing(b) - playing(a) || byName(a, b) : sort === "genre" ? (a, b) => a.genre.localeCompare(b.genre) || byName(a, b) : byName);
+    const shown = shownGames().filter(matches).sort(sort === "busy" ? (a, b) => playing(b) - playing(a) || byName(a, b) : sort === "genre" ? (a, b) => a.genre.localeCompare(b.genre) || byName(a, b) : byName);
     const make = layout === "tiles" ? tile : layout === "list" ? row : fullCard;
     const block = (games: GameModule[]) => h("div", { class: `grid layout-${layout}` }, ...games.map(make));
     grid.dataset.layout = layout;
@@ -518,7 +533,7 @@ function dashboard(): void {
   };
 
   const nameBtn = h("button", { class: "link", onclick: () => nameView() }, "change");
-  const adminBadge = h("span", { class: "admin-badge", title: "Admin mode: you can delete any room" }, "admin");
+  const adminBadge = h("span", { class: "admin-badge", title: "Admin mode: you can delete any room and open the admin-only pages" }, "admin");
   const adminSlot = h("div", { class: "admin" });
   let unlocking = false;
   const joinBox = h("div", { class: "join-qr", hidden: true });
@@ -605,7 +620,8 @@ function dashboard(): void {
     }),
     n.on("admin", () => {
       renderAdmin();
-      GAMES.forEach(renderRooms);
+      // Admin-only games come and go with admin mode.
+      renderGrid();
     }),
   ];
   // "/" jumps to the search box, as on most sites.
@@ -649,13 +665,21 @@ function play(game: GameModule, room: string): void {
     toast("This room was deleted.");
     location.hash = "#/";
   });
+  // Admin-only games close when admin mode ends (left, or the admin code changed).
+  const offAdmin = n.on("admin", (on) => {
+    if (on || !game.adminOnly) return;
+    toast("That page is only for admins.");
+    location.hash = "#/";
+  });
   cleanup = () => {
     left = true;
     offDeleted();
+    offAdmin();
     dispose();
     perf.stop();
-    n.leave();
+    if (!game.solo) n.leave();
   };
+  if (game.solo) return;
   void whenOnline(n).then(() => {
     if (left) return;
     n.join(game.id, room, game.maxPlayers).catch((err: Error) => {
@@ -676,6 +700,12 @@ function route(): void {
   if (m) {
     const game = findGame(m[1]);
     const room = decodeURIComponent(m[2]);
+    // Admin-only games need admin mode; the server still has to confirm the token, and play() leaves if it refuses.
+    if (game?.adminOnly && !adminToken) {
+      toast("That page is only for admins.");
+      location.hash = "#/";
+      return;
+    }
     if (game && /^[A-Za-z0-9 _-]{1,32}$/.test(room)) return play(game, room);
     location.hash = "#/";
     return;

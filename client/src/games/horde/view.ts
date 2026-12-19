@@ -15,15 +15,15 @@ import {
 } from "../arcana3d/gl";
 import {
   BASE, BOUND_R, CAMP_R, DITCH, EYE, FOG, GATES, Kind, LANTERNS, MAP, NEST, POWERS, ROAD_W, RUINS, STAKES, STATIONS, STEP_H, Station,
-  GAS_R, GEAR, Gear, ROLES, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, zombieLook, type ZombieLook, mulberry32, roadX, sentryPos, stationPoint, type StationDef, type Weapon,
+  GAS_R, GEAR, Gear, ROLES, TOWER, Up, WALL_R, WEAPONS, ZKind, ZOMBIES, gateBuilt, zombieLook, type ZombieLook, mulberry32, roadX, sentryPos, stationPoint, type Gate, type Prop, type StationDef, type Weapon,
 } from "./data";
 import type { Game, Survivor, ZView } from "./game";
 import { PFlag, Phase } from "./wire";
 
 /** Height of the clock faces on the wave clock's tower. */
-const CLOCK_Y = 3.4;
+export const CLOCK_Y = 3.4;
 
-const FOV = 1.2;
+export const FOV = 1.2;
 const NEAR = 0.05;
 const FAR = 700;
 const MAX_INST = 3000;
@@ -488,7 +488,7 @@ function blobTris(rings: number, seg: number, rnd: () => number, rough: number):
 const BOX = boxTris();
 
 /** Collects flat-shaded, vertex-coloured triangles into one static mesh. */
-class Geo {
+export class Geo {
   data: number[] = [];
 
   add(tris: Tris, m: Mat4, color: Vec3, e = 0, inside: Vec3 = [0, 0, 0]): void {
@@ -527,6 +527,540 @@ const mixc = (a: Vec3, b: Vec3, k: number): Vec3 => [a[0] + (b[0] - a[0]) * k, a
 const WHITE: Vec3 = [1, 1, 1];
 const INK: Vec3 = [0.1, 0.07, 0.12];
 
+// ---- the static world ------------------------------------------------------------------
+// Everything that never moves is built once into merged meshes. Each piece is its own
+// function so the asset gallery (gallery.ts) can build them one at a time.
+
+/** The whole field: every prop of the map, the fire pit and the stations. */
+export function buildScenery(): Geo {
+  const g = new Geo();
+  const rnd = mulberry32(77);
+  for (const p of MAP.props) buildProp(g, p, rnd);
+  buildCamp(g);
+  return g;
+}
+
+/** One prop of the map where it stands. `rnd` is the scenery's shared stream, so every client builds the same field. */
+export function buildProp(g: Geo, p: Prop, rnd: () => number): void {
+  const pick = (list: string[]) => rgb(list[Math.floor(rnd() * list.length)]);
+  const base = rotateY(translate(identity(), p.x, 0, p.z), p.rot);
+  const s = p.s;
+  switch (p.kind) {
+    case "tree": {
+      const bark = pick(["#3b302c", "#2f2a2c", "#453630"]);
+      g.add(frustumTris(6, 0.4), scale(clone(base), 0.3 * s, 4.4 * s, 0.3 * s), bark, 0, [0, 0.4, 0]);
+      const leafy = rnd() < 0.45;
+      const nb = 4 + Math.floor(rnd() * 3);
+      for (let k = 0; k < nb; k++) {
+        const h = (1.8 + k * 0.55 + rnd() * 0.3) * s;
+        const len = (1.5 - k * 0.15 + rnd() * 0.4) * s;
+        const m = rotateZ(rotateY(translate(clone(base), 0, h, 0), k * 2.3 + rnd()), 0.6 + rnd() * 0.5);
+        g.box(at(m, 0, len / 2, 0, 0.11 * s, len, 0.11 * s), bark);
+        const twig = rotateZ(translate(clone(m), 0, len * 0.7, 0), -0.7);
+        g.box(at(twig, 0, len * 0.25, 0, 0.06 * s, len * 0.5, 0.06 * s), bark);
+        if (leafy && rnd() < 0.8) {
+          const leaf = pick(["#8e3a34", "#b0623a", "#a3833f", "#7a3046"]);
+          const tip = translate(clone(m), 0, len, 0);
+          g.add(blobTris(3, 5, rnd, 0.5), scale(tip, 0.75 * s, 0.6 * s, 0.75 * s), leaf);
+        }
+      }
+      break;
+    }
+    case "rock": {
+      const c = pick(["#6e6873", "#5f5d68", "#7a7078"]);
+      g.add(blobTris(3, 6, rnd, 0.45), scale(translate(clone(base), 0, 0.25 * s, 0), 1.3 * s, 0.85 * s, 1.1 * s), c);
+      break;
+    }
+    case "stone": {
+      const m = rotateZ(clone(base), (rnd() - 0.5) * 0.12);
+      g.add(frustumTris(4, 0.68), scale(clone(m), 0.75 * s, 3.3 * s, 0.5 * s), rgb("#8b8494"), 0, [0, 0.4, 0]);
+      // A faint rune on each stone.
+      g.box(at(m, 0, 1.6 * s, 0.33 * s, 0.08 * s, 0.9 * s, 0.05), rgb("#7fe8d6"), 0.75);
+      g.box(at(m, 0, 1.75 * s, 0.33 * s, 0.4 * s, 0.07 * s, 0.05), rgb("#7fe8d6"), 0.75);
+      break;
+    }
+    case "lantern": {
+      const wood = rgb("#3a2a20");
+      g.box(at(base, 0, 1.25, 0, 0.14, 2.5, 0.14), wood);
+      g.box(at(base, 0.28, 2.42, 0, 0.62, 0.08, 0.08), wood);
+      g.box(at(base, 0.52, 2.12, 0, 0.26, 0.34, 0.26), rgb("#ffc27a"), 1);
+      g.box(at(base, 0.52, 2.32, 0, 0.32, 0.06, 0.32), rgb("#2a221c"));
+      break;
+    }
+    case "sandbag": {
+      const m = rotateY(translate(identity(), p.x, 0, p.z), p.rot - Math.PI / 2);
+      for (let k = -1; k <= 1; k++) g.box(at(m, k * 0.64, 0.2, 0, 0.62, 0.4, 0.6), pick(["#a08f6c", "#94845f", "#ab9a76"]));
+      for (const k of [-0.5, 0.5]) g.box(at(m, k * 0.64, 0.58, 0, 0.6, 0.36, 0.56), pick(["#a08f6c", "#94845f", "#ab9a76"]));
+      break;
+    }
+    case "crate": {
+      const wood = rgb("#7d5b3b");
+      const dark = rgb("#4e3826");
+      g.box(at(base, 0, 0.5, 0, 1.1, 1.0, 1.1), wood);
+      for (const [x, z] of [[-0.53, -0.53], [0.53, -0.53], [-0.53, 0.53], [0.53, 0.53]]) g.box(at(base, x, 0.5, z, 0.1, 1.02, 0.1), dark);
+      g.box(at(base, 0, 1.0, 0, 1.14, 0.06, 0.2), dark);
+      // Bundles of cash.
+      for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.3, 1.08, 0.25, 0.26, 0.1, 0.14), rgb(k % 2 ? "#9bbf7e" : "#c8dca8"));
+      // A shovel or a pick left leaning on some of them.
+      if (p.rot > 1) {
+        const m = rotateZ(translate(clone(base), 0.66, 0, -0.2), 0.32);
+        g.box(at(m, 0, 0.72, 0, 0.045, 1.2, 0.045), rgb("#8a6a48"));
+        g.box(at(m, 0, 0.16, 0, 0.2, 0.26, 0.03), rgb("#6d6a6e"));
+        g.box(at(m, 0, 1.33, 0, 0.16, 0.04, 0.04), rgb("#5a4632"));
+      } else if (p.rot < 0.5) {
+        const m = rotateX(translate(clone(base), 0.1, 0, 0.62), -0.3);
+        g.box(at(m, 0, 0.6, 0, 0.05, 1.2, 0.05), rgb("#8a6a48"));
+        g.box(at(m, 0, 1.18, 0, 0.62, 0.07, 0.06), rgb("#5f5c62"));
+      }
+      break;
+    }
+    case "barrel": {
+      const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+      const wood = rgb(["#6b4a32", "#5e4130", "#4f5a4a"][Math.floor(lr() * 3)]);
+      const iron = rgb("#2f2a2a");
+      g.add(frustumTris(10, 1), scale(clone(base), 0.34, 0.95, 0.34), wood, 0, [0, 0.5, 0]);
+      g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.3, 0), 0.37, 0.36, 0.37), shade(wood, 1.06), 0, [0, 0.5, 0]);
+      for (const y of [0.14, 0.78]) g.add(frustumTris(10, 1), scale(translate(clone(base), 0, y, 0), 0.355, 0.06, 0.355), iron, 0, [0, 0.5, 0]);
+      g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.94, 0), 0.3, 0.025, 0.3), shade(wood, 0.7), 0, [0, 0.5, 0]);
+      break;
+    }
+    case "sacks": {
+      const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+      const cloth = ["#a08f6c", "#94845f", "#b3a27c"];
+      for (const [x, y, z, r] of [[-0.3, 0.17, 0, 0.2], [0.3, 0.17, 0.05, -0.3], [0, 0.17, 0.42, 1.4], [0.02, 0.45, 0.12, 0.5]]) {
+        const m = rotateY(translate(clone(base), x, y, z), r);
+        g.add(blobTris(3, 6, lr, 0.18), scale(m, 0.36, 0.2, 0.26), rgb(cloth[Math.floor(lr() * 3)]));
+        g.box(at(m, 0.3, 0.04, 0, 0.1, 0.08, 0.1), rgb("#6a5a40"));
+      }
+      break;
+    }
+    case "woodpile": {
+      // Split logs stacked between two pairs of stakes, and a chopping block with the axe in it.
+      const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+      const logs = ["#5a4030", "#6b4a32", "#4e3826"];
+      for (let row = 0; row < 3; row++) {
+        const n = 5 - row;
+        for (let k = 0; k < n; k++) {
+          const z = (k - (n - 1) / 2) * 0.27;
+          const len = 1.7 + lr() * 0.2;
+          const m = rotateZ(translate(clone(base), len / 2 + (lr() - 0.5) * 0.12, 0.13 + row * 0.235, z), Math.PI / 2);
+          g.add(frustumTris(7, 1), scale(m, 0.13, len, 0.13), rgb(logs[Math.floor(lr() * 3)]), 0, [0, 0.5, 0]);
+        }
+      }
+      for (const x of [-0.95, 0.95]) for (const z of [-0.72, 0.72]) g.box(at(base, x, 0.45, z, 0.08, 0.9, 0.08), rgb("#3e2c20"));
+      const block = translate(clone(base), -1.25, 0, 0);
+      g.add(frustumTris(9, 0.92), scale(clone(block), 0.3, 0.48, 0.3), rgb("#6e5038"), 0, [0, 0.5, 0]);
+      g.add(frustumTris(9, 1), scale(translate(clone(block), 0, 0.48, 0), 0.276, 0.01, 0.276), rgb("#b08a5c"), 0, [0, 0.5, 0]);
+      const axe = rotateZ(translate(clone(block), 0.02, 0.5, 0), -0.55);
+      g.box(at(axe, 0, 0.32, 0, 0.045, 0.66, 0.045), rgb("#8a6a48"));
+      g.box(at(axe, 0.06, 0.07, 0, 0.17, 0.13, 0.035), rgb("#6d6a6e"));
+      // Splinters and a split log on the ground.
+      for (let k = 0; k < 4; k++) g.box(at(rotateY(clone(block), lr() * 6), -0.45 - lr() * 0.2, 0.02, (lr() - 0.5) * 0.6, 0.18, 0.03, 0.05), rgb("#9a7650"));
+      break;
+    }
+    case "bedroll": {
+      const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
+      const wool = rgb(["#7a3b3b", "#4d5e46", "#4a506e", "#7a6a3e"][Math.floor(lr() * 4)]);
+      g.box(at(base, 0, 0.05, 0, 0.78, 0.1, 1.85), shade(wool, 0.8));
+      g.box(at(base, 0.04, 0.12, 0.25, 0.74, 0.06, 1.2), wool);
+      // The turned-back corner and the rolled pillow.
+      g.box(at(rotateY(clone(base), 0.2), 0.12, 0.16, -0.3, 0.5, 0.04, 0.4), shade(wool, 1.2));
+      const pillow = rotateZ(translate(clone(base), 0.36, 0.13, -0.78), Math.PI / 2);
+      g.add(frustumTris(7, 1), scale(pillow, 0.12, 0.72, 0.12), rgb("#c8b896"), 0, [0, 0.5, 0]);
+      break;
+    }
+    case "post": {
+      const m = rotateZ(clone(base), p.rot * 0.4);
+      g.box(at(m, 0, 0.7 * s, 0, 0.16, 1.4 * s, 0.16), rgb("#4b3d31"));
+      break;
+    }
+    case "ruin": {
+      // A broken stone wall: blocks of uneven height, the top course falling away.
+      const len = p.len ?? 4;
+      const h = p.h ?? 2;
+      const n = Math.max(2, Math.round(len / 0.62));
+      const bw = len / n;
+      for (let k = 0; k < n; k++) {
+        const x = -len / 2 + bw * (k + 0.5);
+        const edge = Math.min(k, n - 1 - k) / Math.max(1, n / 2);
+        const top = h * (0.45 + 0.55 * Math.min(1, edge * 1.6 + 0.2) * (0.75 + rnd() * 0.25));
+        const c = pick(["#7d7479", "#6d6670", "#857a74", "#736a66"]);
+        g.box(at(base, x, top / 2, 0, bw * 0.98, top, 0.62), c);
+        if (rnd() < 0.35) g.box(at(base, x + (rnd() - 0.5) * 0.2, top + 0.12, (rnd() - 0.5) * 0.15, bw * 0.7, 0.24, 0.5), shade(c, 0.9));
+      }
+      // A darker footing course.
+      g.box(at(base, 0, 0.15, 0, len, 0.3, 0.7), rgb("#57505a"));
+      break;
+    }
+    case "bank": {
+      // Earth heaped up beside the ditch, lumpy along its length.
+      const len = p.len ?? 4;
+      const n = Math.max(2, Math.round(len / 1.4));
+      for (let k = 0; k < n; k++) {
+        const x = -len / 2 + (len / n) * (k + 0.5);
+        const c = pick(["#5e4a36", "#6a5440", "#54432f"]);
+        g.add(blobTris(4, 8, rnd, 0.25), scale(translate(clone(base), x, -0.1, 0), 1.25, (p.h ?? 0.8) * (0.7 + rnd() * 0.25), 1.15), c);
+      }
+      break;
+    }
+    case "tower": {
+      // The water tower: four splayed legs, braces, a tank with a pointed roof and a ladder.
+      const wood = rgb("#4a3a2e");
+      const legH = 6.6;
+      for (let k = 0; k < 4; k++) {
+        const a = Math.PI / 4 + (k * Math.PI) / 2;
+        const leg = rotateX(rotateY(translate(clone(base), Math.cos(a) * 2.3, 0, Math.sin(a) * 2.3), -a + Math.PI / 2), -0.08);
+        g.box(at(leg, 0, legH / 2, 0, 0.26, legH, 0.26), wood);
+      }
+      for (const y of [2.2, 4.6]) {
+        for (let k = 0; k < 4; k++) {
+          const m = rotateY(translate(clone(base), 0, y, 0), (k * Math.PI) / 2);
+          g.box(at(m, 0, 0, 2.15 - y * 0.03, 3.1 - y * 0.08, 0.14, 0.12), wood);
+        }
+      }
+      const tank = translate(clone(base), 0, legH, 0);
+      g.box(at(tank, 0, 0.05, 0, 3.6, 0.15, 3.6), rgb("#3a2e26"));
+      g.add(frustumTris(12, 1), scale(clone(tank), 1.75, 2.4, 1.75), rgb("#6e5440"), 0, [0, 0.5, 0]);
+      for (const y of [0.5, 1.4, 2.2]) g.add(frustumTris(12, 1), scale(translate(clone(tank), 0, y, 0), 1.8, 0.08, 1.8), rgb("#2f2a2a"), 0, [0, 0.5, 0]);
+      g.add(frustumTris(12, 0), scale(translate(clone(tank), 0, 2.4, 0), 2.0, 1.2, 2.0), rgb("#5a3a34"), 0, [0, 0.3, 0]);
+      // The ladder up one leg.
+      const lad = translate(clone(base), 0, 0, 2.5);
+      for (const x of [-0.22, 0.22]) g.box(at(lad, x, legH / 2, 0, 0.06, legH, 0.06), wood);
+      for (let y = 0.4; y < legH; y += 0.45) g.box(at(lad, 0, y, 0, 0.44, 0.04, 0.05), wood);
+      break;
+    }
+    case "cart": {
+      // A broken cart off the side of the road, one wheel lying in the grass.
+      const wood = rgb("#6b4a32");
+      const dark = rgb("#3e2c20");
+      const tilt = rotateZ(clone(base), 0.16);
+      g.box(at(tilt, 0, 0.75, 0, 1.6, 0.12, 2.8), wood);
+      for (const x of [-0.8, 0.8]) g.box(at(tilt, x, 1.0, 0, 0.08, 0.45, 2.8), wood);
+      g.box(at(tilt, 0, 1.0, 1.4, 1.6, 0.45, 0.08), wood);
+      for (const x of [-0.35, 0.35]) g.box(at(rotateX(clone(tilt), 0.25), x, 0.5, -2.2, 0.09, 0.09, 1.9), dark);
+      const wheel = rotateZ(translate(clone(base), 0.9, 0.62, 0.3), Math.PI / 2);
+      g.add(frustumTris(10, 1), scale(wheel, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
+      const fallen = translate(clone(base), -1.7, 0.05, -0.6);
+      g.add(frustumTris(10, 1), scale(fallen, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
+      for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.5, 0.95, 0.5 + (k % 2) * 0.4, 0.4, 0.35, 0.4), rgb(k % 2 ? "#a08f6c" : "#94845f"));
+      break;
+    }
+    case "sign": {
+      // A signpost by the south gap: two boards pointing down the road and back to camp.
+      const wood = rgb("#4b3d31");
+      g.box(at(base, 0, 1.2, 0, 0.14, 2.4, 0.14), wood);
+      g.box(at(rotateY(translate(clone(base), 0, 2.0, 0), 1.4), 0.35, 0, 0, 0.9, 0.24, 0.05), rgb("#8a6e4e"));
+      g.box(at(rotateY(translate(clone(base), 0, 1.6, 0), -1.9), 0.35, 0, 0, 0.8, 0.22, 0.05), rgb("#7a5f42"));
+      break;
+    }
+    case "pebble": {
+      const c = pick(["#6e6873", "#5f5d68", "#7a7078", "#857a74"]);
+      g.add(blobTris(2, 5, rnd, 0.45), scale(translate(clone(base), 0, 0.02, 0), 1.2 * s, 0.55 * s, s), c);
+      break;
+    }
+    case "tuft": {
+      const n = 3 + Math.floor(rnd() * 3);
+      for (let k = 0; k < n; k++) {
+        const c = pick(["#6b7344", "#a89a5c", "#8a5a3a", "#5d6a44", "#b0a46a"]);
+        const m = rotateZ(rotateY(clone(base), k * 1.7), (rnd() - 0.5) * 0.7);
+        g.add(frustumTris(3, 0), scale(m, 0.07 * s, (0.4 + rnd() * 0.5) * s, 0.07 * s), c, 0, [0, 0.3, 0]);
+      }
+      break;
+    }
+  }
+}
+
+/** The fire pit in the middle of the camp and the stations around it. */
+function buildCamp(g: Geo): void {
+  buildFirePit(g);
+  for (const st of STATIONS) buildStation(g, st.id, rotateY(translate(identity(), st.x, 0, st.z), st.rot));
+}
+
+/** One station, built in the frame `o` (local +z faces the fire). */
+export function buildStation(g: Geo, id: Station, o: Mat4): void {
+  if (id === Station.Armory) buildArmory(g, o);
+  else if (id === Station.Bench) buildBench(g, o);
+  else if (id === Station.Supply) buildSupply(g, o);
+  else if (id === Station.Muster) buildMuster(g, o);
+  else buildClockTower(g, o);
+}
+
+/** The camp's fire pit at the origin, with its tripod, pot and seats. The flames are drawn every frame. */
+export function buildFirePit(g: Geo): void {
+  const rnd = mulberry32(91);
+  // The fire pit: a ring of stones round crossed logs and embers. The flames are drawn every frame.
+  for (let k = 0; k < 9; k++) {
+    const a = (k / 9) * Math.PI * 2;
+    const m = rotateY(translate(identity(), Math.cos(a) * 0.78, 0.08, Math.sin(a) * 0.78), rnd() * 6);
+    g.add(blobTris(3, 6, rnd, 0.4), scale(m, 0.26, 0.2, 0.22), rgb(["#6e6873", "#5f5d68", "#7a7078"][k % 3]));
+  }
+  for (let k = 0; k < 3; k++) {
+    const m = rotateZ(rotateY(translate(identity(), 0, 0.14, 0), (k / 3) * Math.PI), 0.12);
+    g.box(at(m, 0, 0, 0, 1.15, 0.14, 0.16), rgb("#3e2c20"));
+  }
+  for (let k = 0; k < 6; k++) g.box(at(rotateY(identity(), k), (rnd() - 0.5) * 0.6, 0.06, (rnd() - 0.5) * 0.6, 0.14, 0.08, 0.14), rgb("#ff8a3d"), 1);
+  // A cooking pot hung from a tripod over the flames.
+  const apex = 1.55;
+  for (let k = 0; k < 3; k++) {
+    const a = Math.PI / 2 + (k * Math.PI * 2) / 3;
+    const t = Math.atan2(1.05, apex);
+    const m = rotateZ(rotateY(translate(identity(), Math.cos(a) * 1.05, 0, Math.sin(a) * 1.05), Math.PI - a), -t);
+    g.box(at(m, 0, Math.hypot(1.05, apex) / 2, 0, 0.06, Math.hypot(1.05, apex), 0.06), rgb("#3e2c20"));
+  }
+  g.box(at(identity(), 0, (apex + 1.0) / 2, 0, 0.02, apex - 1.0, 0.02), rgb("#2a2622"));
+  const pot = translate(identity(), 0, 0.64, 0);
+  g.add(frustumTris(10, 1.12), scale(clone(pot), 0.22, 0.32, 0.22), rgb("#2a2622"), 0, [0, 0.5, 0]);
+  g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.3, 0), 0.265, 0.04, 0.265), rgb("#3a3430"), 0, [0, 0.5, 0]);
+  g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.27, 0), 0.23, 0.02, 0.23), rgb("#8a6a3a"), 0.25, [0, 0.5, 0]);
+  g.box(at(pot, 0, 0.36, 0, 0.5, 0.02, 0.02), rgb("#2a2622"));
+  // Logs to sit on.
+  for (const a of [0.4, 2.5, 4.4]) {
+    const m = rotateY(translate(identity(), Math.cos(a) * 2.2, 0.2, Math.sin(a) * 2.2), -a + Math.PI / 2);
+    g.add(frustumTris(7, 1), scale(rotateZ(clone(m), Math.PI / 2), 0.2, 1.3, 0.2), rgb("#5a4030"), 0, [0, 0.5, 0]);
+  }
+}
+
+/** The palisade: sharpened stakes with rails behind, and a frame over each gate. */
+export function buildPalisade(): Geo {
+  const g = new Geo();
+  const rnd = mulberry32(17);
+  const woods = ["#6e5034", "#7d5b3b", "#5e4430", "#846244"].map(rgb);
+  for (const o of STAKES) {
+    const c = woods[Math.floor(rnd() * woods.length)];
+    const r = o.r * 0.62;
+    const m = rotateY(translate(identity(), o.x, 0, o.z), rnd() * 6);
+    g.add(frustumTris(5, 1), scale(clone(m), r, o.h - 0.3, r), c, 0, [0, 0.5, 0]);
+    g.add(frustumTris(5, 0), scale(translate(clone(m), 0, o.h - 0.3, 0), r, 0.42, r), shade(c, 1.15), 0, [0, 0.3, 0]);
+  }
+  // Two rails on the inside, lashing the stakes together.
+  const seg = 64;
+  for (let k = 0; k < seg; k++) {
+    const a0 = (k / seg) * Math.PI * 2;
+    const a1 = ((k + 1) / seg) * Math.PI * 2;
+    const am = (a0 + a1) / 2;
+    const x = Math.cos(am) * (WALL_R - 0.32);
+    const z = Math.sin(am) * (WALL_R - 0.32);
+    if (GATES.some((gt) => gt.outer && Math.hypot(x - gt.x, z - gt.z) < gt.half + 1.2)) continue;
+    const len = 2 * Math.sin((a1 - a0) / 2) * (WALL_R - 0.32) + 0.1;
+    const m = rotateY(translate(identity(), x, 0, z), -am + Math.PI / 2);
+    for (const y of [0.55, 1.55]) g.box(at(m, 0, y, 0, len, 0.12, 0.08), rgb("#4e3826"));
+  }
+  // A frame over every gate, with a lantern hook.
+  for (const gt of GATES) {
+    if (!gt.outer) continue;
+    const m = rotateY(translate(identity(), gt.x, 0, gt.z), Math.atan2(-gt.tz, gt.tx));
+    for (const sd of [-1, 1]) g.box(at(m, sd * (gt.half + 0.15), 1.6, 0, 0.32, 3.2, 0.32), rgb("#5a4030"));
+    g.box(at(m, 0, 3.25, 0, gt.half * 2 + 0.9, 0.26, 0.34), rgb("#4e3826"));
+    g.box(at(m, 0, 2.95, 0, gt.half * 2 + 0.3, 0.1, 0.12), rgb("#3e2c20"));
+  }
+  return g;
+}
+
+/** The firing steps: an earth bank inside the palisade, plank-topped, ramped on the camp side. */
+export function buildSteps(): Geo {
+  const g = new Geo();
+  const r0 = WALL_R - 3.6;
+  const r1 = WALL_R - 2.2;
+  const r2 = WALL_R - 0.25;
+  const H = STEP_H;
+  const seg = 180;
+  const lane = (a: number) => {
+    const x = Math.cos(a) * (WALL_R - 1.5);
+    const z = Math.sin(a) * (WALL_R - 1.5);
+    return GATES.some((gt) => gt.outer && Math.abs((x - gt.x) * gt.tx + (z - gt.z) * gt.tz) < gt.half + 0.5);
+  };
+  const earth = rgb("#5c4a3a");
+  const planks = [rgb("#8a6a48"), rgb("#7a5c3e")];
+  const P = (r: number, a: number, y: number) => [Math.cos(a) * r, y, Math.sin(a) * r];
+  const quad = (p: number[][], c: Vec3, inside: number[]) => {
+    const t = [...p[0], ...p[1], ...p[2], ...p[0], ...p[2], ...p[3]];
+    g.add(t, identity(), c, 0, inside as Vec3);
+  };
+  for (let k = 0; k < seg; k++) {
+    const a0 = (k / seg) * Math.PI * 2;
+    const a1 = ((k + 1) / seg) * Math.PI * 2;
+    const am = (a0 + a1) / 2;
+    if (lane(am)) continue;
+    const under = P((r0 + r2) / 2, am, -3);
+    quad([P(r0, a0, 0), P(r1, a0, H), P(r1, a1, H), P(r0, a1, 0)], earth, under);
+    quad([P(r1, a0, H), P(r2, a0, H), P(r2, a1, H), P(r1, a1, H)], planks[k % 2], under);
+    // Close the bank where it stops at a gate.
+    for (const [a, b] of [[a0, a1], [a1, a0]]) {
+      if (!lane(a + (a - b))) continue;
+      const inner = P((r1 + r2) / 2, (a + b) / 2, H / 2);
+      quad([P(r0, a, 0), P(r1, a, H), P(r2, a, H), P(r2, a, 0)], shade(earth, 0.8), inner);
+    }
+  }
+  return g;
+}
+
+/** The sniper nest: a plank platform on four legs, railed and roofed, its ladder toward the fire. */
+export function buildNest(o: Mat4 = rotateY(translate(identity(), NEST.x, 0, NEST.z), NEST.rot)): Geo {
+  const g = new Geo();
+  const h = NEST.h;
+  const e = NEST.half;
+  const wood = rgb("#6e5034");
+  const dark = rgb("#4e3826");
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.box(at(o, sx * (e - 0.2), (h + 2.6) / 2, sz * (e - 0.2), 0.2, h + 2.6, 0.2), dark);
+  // Cross braces on the two sides and the back.
+  for (const sx of [-1, 1]) {
+    const m = rotateX(translate(clone(o), sx * (e - 0.2), h / 2, 0), Math.atan2(2 * (e - 0.2), h) * sx);
+    g.box(at(m, 0, 0, 0, 0.08, Math.hypot(h, 2 * (e - 0.2)), 0.12), wood);
+  }
+  {
+    const m = rotateZ(translate(clone(o), 0, h / 2, -(e - 0.2)), Math.atan2(2 * (e - 0.2), h));
+    g.box(at(m, 0, 0, 0, 0.12, Math.hypot(h, 2 * (e - 0.2)), 0.08), wood);
+  }
+  g.box(at(o, 0, h - 0.1, 0, 2 * e, 0.2, 2 * e), rgb("#7d5b3b"));
+  // Railings, open where the ladder comes up.
+  for (const [x, z, w, d] of [[0, -e, 2 * e, 0.08], [-e, 0, 0.08, 2 * e], [e, 0, 0.08, 2 * e], [-e / 2 - 0.3, e, e - 0.6, 0.08], [e / 2 + 0.3, e, e - 0.6, 0.08]]) {
+    g.box(at(o, x, h + 1.0, z, w, 0.1, d), wood);
+    g.box(at(o, x, h + 0.5, z, w, 0.08, d), dark);
+  }
+  // A roof of planks.
+  g.box(at(rotateX(clone(o), -0.12), 0, h + 2.75, 0.3, 2 * e + 0.5, 0.12, 2 * e + 0.6), rgb("#5a4030"));
+  // The ladder, leaning a little.
+  const lm = rotateX(translate(clone(o), 0, 0, e + 0.75), -0.16);
+  for (const sx of [-0.28, 0.28]) g.box(at(lm, sx, h / 2 + 0.1, 0, 0.07, h + 0.3, 0.07), dark);
+  for (let y = 0.35; y < h; y += 0.38) g.box(at(lm, 0, y, 0, 0.56, 0.05, 0.06), wood);
+  return g;
+}
+
+/** The muster board: a notice board on two posts, pinned with the roles, under a little roof. */
+function buildMuster(g: Geo, o: Mat4): void {
+  const dark = rgb("#4e3826");
+  for (const x of [-0.75, 0.75]) g.box(at(o, x, 1.1, 0, 0.12, 2.2, 0.12), dark);
+  g.box(at(o, 0, 1.45, 0.02, 1.6, 1.1, 0.06), rgb("#8a6e4e"));
+  g.box(at(rotateX(clone(o), -0.35), 0, 2.28, -0.12, 1.9, 0.06, 0.6), rgb("#5a4030"));
+  const notes: [number, number, string][] = [[-0.45, 1.65, "#ff9a5a"], [0, 1.6, "#c9a0ff"], [0.45, 1.66, "#7ecbff"], [-0.3, 1.2, "#f1e6c8"], [0.3, 1.18, "#f1e6c8"]];
+  for (const [x, y, c] of notes) g.box(at(rotateZ(translate(clone(o), x, y, 0.06), (x * 7) % 0.3 - 0.15), 0, 0, 0, 0.34, 0.4, 0.01), rgb(c), 0.15);
+}
+
+/** The armory: a counter under a striped awning, guns on the back wall. Local +z faces the fire. */
+function buildArmory(g: Geo, o: Mat4): void {
+  const wood = rgb("#7d5b3b");
+  const dark = rgb("#4e3826");
+  const brass = rgb("#c9a45c");
+  // A plank floor, four posts and the back wall.
+  g.box(at(o, 0, 0.05, 0, 2.3, 0.1, 1.7), rgb("#5a4030"));
+  for (const x of [-1.08, 1.08]) {
+    g.box(at(o, x, 1.25, 0.75, 0.14, 2.5, 0.14), dark);
+    g.box(at(o, x, 1.45, -0.7, 0.14, 2.9, 0.14), dark);
+  }
+  g.box(at(o, 0, 1.4, -0.7, 2.16, 2.6, 0.1), rgb("#6b4a32"));
+  // Rifles racked on the back wall, and boxes of rounds on a shelf.
+  for (let k = 0; k < 5; k++) {
+    const x = -0.8 + k * 0.4;
+    const m = rotateZ(translate(clone(o), x, 1.75, -0.6), (k % 2 ? 1 : -1) * 0.06);
+    g.box(at(m, 0, 0, 0, 0.07, 0.95, 0.06), rgb(k % 2 ? "#3a3d45" : "#4a3a2a"));
+    g.box(at(m, 0, -0.35, 0.02, 0.09, 0.28, 0.08), wood);
+  }
+  g.box(at(o, 0, 1.08, -0.52, 2.0, 0.06, 0.3), wood);
+  for (let k = 0; k < 6; k++) g.box(at(o, -0.8 + k * 0.32, 1.19, -0.52, 0.22, 0.16, 0.2), rgb(["#6f7a46", "#b5893e", "#8a3f33", "#4f6a70"][k % 4]));
+  // The counter, with a painted board and the goods on top.
+  g.box(at(o, 0, 0.55, 0.55, 2.16, 1.0, 0.45), wood);
+  g.box(at(o, 0, 1.08, 0.58, 2.3, 0.07, 0.56), rgb("#a07a50"));
+  g.box(at(o, 0, 0.62, 0.785, 1.5, 0.32, 0.02), rgb("#e8d9b5"));
+  g.box(at(o, 0, 0.62, 0.79, 0.34, 0.2, 0.02), rgb("#c8553d"));
+  g.box(at(o, -0.7, 1.2, 0.55, 0.36, 0.18, 0.26), brass);
+  g.box(at(o, -0.7, 1.3, 0.55, 0.3, 0.04, 0.2), rgb("#8a6c34"));
+  g.box(at(o, 0.1, 1.15, 0.5, 0.8, 0.07, 0.12), rgb("#2b2826"));
+  g.box(at(o, 0.3, 1.13, 0.5, 0.18, 0.12, 0.08), rgb("#4b3d31"));
+  for (let k = 0; k < 3; k++) g.box(at(o, 0.75, 1.17 + k * 0.1, 0.6, 0.3, 0.1, 0.2), rgb(k % 2 ? "#6f7a46" : "#5d6a3e"));
+  // A striped awning sloping down to the front, with a scalloped edge.
+  const slope = Math.atan2(0.5, 1.85);
+  const len = Math.hypot(0.5, 1.85) + 0.15;
+  for (let k = 0; k < 6; k++) {
+    const x = -1.0 + k * 0.4;
+    const c = rgb(k % 2 ? "#efe3c8" : "#c8553d");
+    g.box(at(rotateX(translate(clone(o), x, 2.72, 0.12), slope), 0, 0, 0, 0.4, 0.05, len), c);
+    g.box(at(o, x, 2.36, 1.08, 0.4, 0.2, 0.03), c);
+  }
+  // Crossed guns on a board above the awning: the armory's sign.
+  g.box(at(o, 0, 3.15, -0.72, 1.2, 0.46, 0.08), dark);
+  for (const a of [-0.5, 0.5]) g.box(at(rotateZ(translate(clone(o), 0, 3.15, -0.66), a), 0, 0, 0, 0.75, 0.07, 0.03), brass, 0.35);
+}
+
+/** The upgrade bench: a workbench with a vise, tools on a pegboard and a blueprint under a lamp. */
+function buildBench(g: Geo, o: Mat4): void {
+  const wood = rgb("#7a5a3c");
+  const dark = rgb("#43301f");
+  const iron = rgb("#3a3d45");
+  g.box(at(o, 0, 0.92, -0.1, 2.3, 0.1, 0.95), wood);
+  for (const x of [-1.05, 1.05]) for (const z of [-0.5, 0.3]) g.box(at(o, x, 0.45, z, 0.12, 0.9, 0.12), dark);
+  g.box(at(o, 0, 0.3, -0.1, 2.1, 0.06, 0.8), dark);
+  // The pegboard behind, with tools hanging on it.
+  for (const x of [-1.05, 1.05]) g.box(at(o, x, 1.25, -0.58, 0.1, 2.5, 0.1), dark);
+  g.box(at(o, 0, 1.75, -0.6, 2.2, 1.1, 0.05), rgb("#8a6e4e"));
+  const tools: [number, number, number, number, string][] = [[-0.8, 1.8, 0.05, 0.5, "#3a3d45"], [-0.55, 1.85, 0.3, 0.06, "#6b4128"], [-0.25, 1.7, 0.05, 0.6, "#3a3d45"], [0.1, 1.9, 0.22, 0.22, "#c9a45c"], [0.45, 1.75, 0.06, 0.45, "#6b4128"], [0.8, 1.8, 0.28, 0.06, "#3a3d45"]];
+  for (const [x, y, w, h, c] of tools) g.box(at(o, x, y, -0.56, w, h, 0.04), rgb(c));
+  // A vise on the right, a box of parts on the left.
+  g.box(at(o, 0.85, 1.07, 0.25, 0.3, 0.2, 0.22), iron);
+  g.box(at(o, 0.85, 1.2, 0.38, 0.4, 0.04, 0.04), iron);
+  g.box(at(o, -0.8, 1.06, -0.2, 0.45, 0.18, 0.35), rgb("#6b5a3a"));
+  for (let k = 0; k < 4; k++) g.box(at(o, -0.92 + k * 0.08, 1.17, -0.2, 0.05, 0.05, 0.05), rgb("#c9a45c"));
+  // The blueprint, glowing faintly, and the lamp over it.
+  g.box(at(rotateY(clone(o), 0.12), 0, 0.975, 0.05, 0.9, 0.01, 0.6), rgb("#7fb8e8"), 0.45);
+  g.box(at(o, 0.35, 1.3, -0.45, 0.04, 0.7, 0.04), iron);
+  g.box(at(o, 0.35, 1.65, -0.25, 0.04, 0.04, 0.45), iron);
+  g.add(frustumTris(8, 0.4), scale(rotateX(translate(clone(o), 0.35, 1.68, -0.02), Math.PI), 0.15, 0.14, 0.15), rgb("#2f4a52"), 0, [0, 0.5, 0]);
+  g.box(at(o, 0.35, 1.53, -0.02, 0.1, 0.03, 0.1), rgb("#ffe3a0"), 1);
+}
+
+/** The supply tent: an A-frame of canvas, a medic chest and a field radio in front. */
+function buildSupply(g: Geo, o: Mat4): void {
+  const canvas = rgb("#a59a7a");
+  const dark = rgb("#4e3826");
+  const lean = 0.62;
+  for (const side of [-1, 1]) {
+    const m = rotateZ(translate(clone(o), side * 0.62, 0.95, -0.25), side * lean);
+    g.box(at(m, 0, 0, 0, 0.05, 2.25, 2.1), side < 0 ? canvas : shade(canvas, 0.88));
+  }
+  g.box(at(o, 0, 0.98, -1.3, 1.9, 1.9, 0.04), shade(canvas, 0.75));
+  for (const z of [0.8, -1.3]) g.box(at(o, 0, 1.0, z, 0.08, 2.0, 0.08), dark);
+  g.box(at(o, 0, 1.98, -0.25, 0.08, 0.08, 2.3), dark);
+  // The medic chest, white with a red cross.
+  g.box(at(o, -0.55, 0.3, 1.05, 0.7, 0.6, 0.5), rgb("#e8e2d0"));
+  g.box(at(o, -0.55, 0.32, 1.31, 0.42, 0.12, 0.02), rgb("#c8352d"));
+  g.box(at(o, -0.55, 0.32, 1.31, 0.12, 0.42, 0.02), rgb("#c8352d"));
+  // The field radio on a crate, its aerial up and a light that blinks (drawn each frame).
+  g.box(at(o, 0.55, 0.3, 1.05, 0.65, 0.6, 0.55), rgb("#7d5b3b"));
+  g.box(at(o, 0.55, 0.78, 1.05, 0.5, 0.36, 0.32), rgb("#4f5a3e"));
+  g.box(at(o, 0.55, 0.8, 1.22, 0.36, 0.2, 0.02), rgb("#2b2826"));
+  g.box(at(o, 0.72, 1.4, 0.95, 0.025, 1.0, 0.025), rgb("#2b2826"));
+  // Sacks heaped inside.
+  for (let k = 0; k < 3; k++) g.add(blobTris(3, 6, mulberry32(k + 5), 0.3), scale(translate(clone(o), -0.4 + k * 0.4, 0.25, -0.8), 0.3, 0.3, 0.3), rgb(k % 2 ? "#94845f" : "#a08f6c"));
+}
+
+/** The wave clock: a wooden tower with a clock on both faces, a bell on top and a winch at its foot. */
+function buildClockTower(g: Geo, o: Mat4): void {
+  const wood = rgb("#5a4030");
+  const dark = rgb("#3e2c20");
+  const brass = rgb("#c9a45c");
+  for (const x of [-0.55, 0.55]) for (const z of [-0.55, 0.55]) g.box(at(o, x, 2.6, z, 0.16, 5.2, 0.16), dark);
+  g.box(at(o, 0, 1.1, 0, 1.1, 2.2, 1.1), wood);
+  for (const y of [2.2, 4.4, 5.2]) g.box(at(o, 0, y, 0, 1.3, 0.12, 1.3), dark);
+  g.box(at(o, 0, CLOCK_Y, 0, 1.08, 1.6, 1.08), shade(wood, 1.1));
+  // A pointed roof over the bell.
+  g.add(frustumTris(4, 0), scale(rotateY(translate(clone(o), 0, 5.26, 0), Math.PI / 4), 1.05, 0.9, 1.05), rgb("#5a3a34"), 0, [0, 0.3, 0]);
+  g.add(frustumTris(10, 0.35), scale(translate(clone(o), 0, 4.5, 0), 0.24, 0.36, 0.24), brass, 0, [0, 0.4, 0]);
+  // A clock face toward the fire and one toward the field. The hands are drawn every frame.
+  for (const side of [1, -1]) {
+    const face = rotateX(translate(clone(o), 0, CLOCK_Y, side * 0.55), side * Math.PI / 2);
+    g.add(frustumTris(24, 1), scale(clone(face), 0.5, 0.06, 0.5), brass, 0, [0, 0.5, 0]);
+    g.add(frustumTris(24, 1), scale(clone(face), 0.43, 0.08, 0.43), rgb("#f1e6c8"), 0.25, [0, 0.5, 0]);
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2;
+      const m = rotateZ(translate(clone(o), 0, CLOCK_Y, side * 0.635), a);
+      g.box(at(m, 0, 0.34, 0, k % 3 ? 0.03 : 0.05, k % 3 ? 0.06 : 0.1, 0.01), rgb("#2a221c"));
+    }
+  }
+  // The winch at the front: a drum and a crank handle.
+  g.add(frustumTris(10, 1), scale(rotateZ(translate(clone(o), -0.3, 1.0, 0.7), Math.PI / 2), 0.18, 0.6, 0.18), dark, 0, [0, 0.5, 0]);
+  g.box(at(o, 0.38, 1.0, 0.7, 0.06, 0.06, 0.06), brass);
+  g.box(at(o, 0.42, 0.85, 0.7, 0.05, 0.3, 0.05), brass);
+}
+
 // ---- effects --------------------------------------------------------------------------
 
 interface Particle {
@@ -548,11 +1082,24 @@ interface Decal { x: number; z: number; size: number; rot: number; c: Vec3; a: n
 interface Light { x: number; y: number; z: number; r: number; c: Vec3; until: number; dur: number }
 interface Floater { x: number; y: number; z: number; text: string; color: string; t0: number; big: boolean }
 
-export class View {
+/** A light for one frame: lanterns, the fire, stations, power-ups. */
+export interface FrameLight { x: number; y: number; z: number; r: number; c: Vec3 }
+
+/** What the post pass lays over the frame: wounds, a greyer screen when low or down, a power-up's tint. */
+export interface PostFx { hurt: number; low: number; dead: number; tint: Vec3; tintK: number }
+
+/** A static mesh on the GPU, drawn while `shown()` says so. */
+export interface Mesh { vao: WebGLVertexArrayObject; buf: WebGLBuffer; count: number; shown: () => boolean }
+
+/**
+ * The renderer without the game: WebGL setup, the passes, the effects and every model that moves.
+ * `View` draws the game with it, and the asset gallery (gallery.ts) draws one model at a time.
+ */
+export class Stage {
   readonly canvas: HTMLCanvasElement;
-  private overlay: HTMLCanvasElement;
-  private o2d: CanvasRenderingContext2D;
-  private gl: WebGL2RenderingContext;
+  protected overlay: HTMLCanvasElement;
+  protected o2d: CanvasRenderingContext2D;
+  protected gl: WebGL2RenderingContext;
   private lit: Program;
   private ground: Program;
   private sky: Program;
@@ -560,14 +1107,13 @@ export class View {
   private beam: Program;
   private decalP: Program;
   private post: Program;
-  private staticVao: WebGLVertexArrayObject;
-  private staticCount: number;
-  /** The base's pieces, each drawn once the team has built it: palisade, firing steps, nest. */
-  private baseMeshes: { vao: WebGLVertexArrayObject; count: number; built: () => boolean }[] = [];
+  /** Static meshes, drawn in order. */
+  protected meshes: Mesh[] = [];
   private boxVao: WebGLVertexArrayObject;
   private instBuf: WebGLBuffer;
-  private inst = new Float32Array(MAX_INST * INST_FLOATS);
-  private nInst = 0;
+  /** This frame's instanced boxes: a 4×4 matrix, then colour and emission. */
+  protected inst = new Float32Array(MAX_INST * INST_FLOATS);
+  protected nInst = 0;
   private groundVao: WebGLVertexArrayObject;
   private emptyVao: WebGLVertexArrayObject;
   private partVao: WebGLVertexArrayObject;
@@ -582,55 +1128,49 @@ export class View {
   private fbo: WebGLFramebuffer | null = null;
   private colorTex: WebGLTexture | null = null;
   private depthTex: WebGLTexture | null = null;
-  private fw = 0;
-  private fh = 0;
-  private dpr = 1;
+  protected fw = 0;
+  protected fh = 0;
+  protected dpr = 1;
 
-  private particles: Particle[] = [];
-  private beams: Beam[] = [];
-  private decals: Decal[] = [];
-  private lights: Light[] = [];
-  private floaters: Floater[] = [];
+  protected particles: Particle[] = [];
+  protected beams: Beam[] = [];
+  protected decals: Decal[] = [];
+  protected lights: Light[] = [];
   /** Additive glows rebuilt every frame (eyes, lanterns, muzzles). */
-  private glows: { x: number; y: number; z: number; s: number; c: Vec3; a: number }[] = [];
-  private frameDecals: Decal[] = [];
+  protected glows: { x: number; y: number; z: number; s: number; c: Vec3; a: number }[] = [];
+  protected frameDecals: Decal[] = [];
   // Light uniforms, filled each frame (the shader reads only the first uNL).
   private lightPos = new Float32Array(MAX_LIGHTS * 4);
   private lightCol = new Float32Array(MAX_LIGHTS * 3);
 
-  private vp: Mat4 = identity();
-  private camM: Mat4 = identity();
-  private gunM: Mat4 = identity();
-  private eyeV: Vec3 = [0, EYE, 0];
-  private sway = { x: 0, y: 0, yaw: 0, pitch: 0 };
+  protected vp: Mat4 = identity();
+  protected camM: Mat4 = identity();
+  protected eyeV: Vec3 = [0, EYE, 0];
   /** White-out from a nuke, 0..1. */
-  private flash = 0;
-  private swap = 0;
-  private barrelRot = 0;
-  private flashRot = 0;
-  private barrelRate = 0;
-  private clockHand = 0;
+  protected flash = 0;
   /**
-   * The sky's clock, in ms. Clouds drift and stars twinkle by it, and it only
-   * runs while a wave is on: between waves the sky holds still. `skyRate` eases
-   * between 0 and 1 so it never jumps.
+   * The sky's clock, in ms. Clouds drift and stars twinkle by it, and in the game it only
+   * runs while a wave is on: between waves the sky holds still.
    */
-  private skyT = 0;
-  private skyRate = 0;
+  protected skyT = 0;
   /** 0..1: the sun sinks and the sky deepens as a wave wears on, and recovers between waves. */
-  private dusk = 0;
-  private duskWave = -1;
-  private duskSize = 1;
+  protected dusk = 0;
+  /** Fog density: the field's own, thinner in the gallery. */
+  protected fog = FOG;
   /** Flame particles owed to the camp fire (it emits a steady stream). */
   private fireAcc = 0;
   private sun: Vec3;
   private lightDir: Vec3;
   private zcol = new Map<number, ZPalette>();
   private ro: ResizeObserver;
+  private acid: { x0: number; z0: number; x1: number; z1: number; t0: number; ms: number }[] = [];
+  private clouds: { x: number; z: number; until: number }[] = [];
+  private gasAcc = 0;
 
+  /** `clock` is the time effects are stamped with: the room's synced clock in the game. */
   constructor(
-    private game: Game,
     root: HTMLElement,
+    protected clock: () => number,
   ) {
     this.canvas = document.createElement("canvas");
     this.canvas.className = "hz-canvas";
@@ -653,41 +1193,6 @@ export class View {
     this.beam = program(gl, BEAM_VS, BEAM_FS);
     this.decalP = program(gl, DECAL_VS, DECAL_FS);
     this.post = program(gl, POST_VS, POST_FS);
-
-    // Static scenery, merged into one mesh.
-    const geo = this.buildScenery();
-    const sdata = new Float32Array(geo.data);
-    this.staticCount = sdata.length / 10;
-    this.staticVao = gl.createVertexArray()!;
-    gl.bindVertexArray(this.staticVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-    gl.bufferData(gl.ARRAY_BUFFER, sdata, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
-    gl.enableVertexAttribArray(7);
-    gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 40, 24);
-
-    const upload = (geo: Geo): { vao: WebGLVertexArrayObject; count: number } => {
-      const data = new Float32Array(geo.data);
-      const vao = gl.createVertexArray()!;
-      gl.bindVertexArray(vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
-      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-      gl.enableVertexAttribArray(0);
-      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
-      gl.enableVertexAttribArray(1);
-      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
-      gl.enableVertexAttribArray(7);
-      gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 40, 24);
-      return { vao, count: data.length / 10 };
-    };
-    this.baseMeshes = [
-      { ...upload(this.buildPalisade()), built: () => BASE.palisade },
-      { ...upload(this.buildSteps()), built: () => BASE.steps },
-      { ...upload(this.buildNest()), built: () => BASE.nest },
-    ];
 
     // One unit box, instanced for every moving body part.
     const boxGeo = new Geo();
@@ -796,535 +1301,47 @@ export class View {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  // ---- the static world ------------------------------------------------------------------
-
-  private buildScenery(): Geo {
-    const g = new Geo();
-    const rnd = mulberry32(77);
-    const pick = (list: string[]) => rgb(list[Math.floor(rnd() * list.length)]);
-    for (const p of MAP.props) {
-      const base = rotateY(translate(identity(), p.x, 0, p.z), p.rot);
-      const s = p.s;
-      switch (p.kind) {
-        case "tree": {
-          const bark = pick(["#3b302c", "#2f2a2c", "#453630"]);
-          g.add(frustumTris(6, 0.4), scale(clone(base), 0.3 * s, 4.4 * s, 0.3 * s), bark, 0, [0, 0.4, 0]);
-          const leafy = rnd() < 0.45;
-          const nb = 4 + Math.floor(rnd() * 3);
-          for (let k = 0; k < nb; k++) {
-            const h = (1.8 + k * 0.55 + rnd() * 0.3) * s;
-            const len = (1.5 - k * 0.15 + rnd() * 0.4) * s;
-            const m = rotateZ(rotateY(translate(clone(base), 0, h, 0), k * 2.3 + rnd()), 0.6 + rnd() * 0.5);
-            g.box(at(m, 0, len / 2, 0, 0.11 * s, len, 0.11 * s), bark);
-            const twig = rotateZ(translate(clone(m), 0, len * 0.7, 0), -0.7);
-            g.box(at(twig, 0, len * 0.25, 0, 0.06 * s, len * 0.5, 0.06 * s), bark);
-            if (leafy && rnd() < 0.8) {
-              const leaf = pick(["#8e3a34", "#b0623a", "#a3833f", "#7a3046"]);
-              const tip = translate(clone(m), 0, len, 0);
-              g.add(blobTris(3, 5, rnd, 0.5), scale(tip, 0.75 * s, 0.6 * s, 0.75 * s), leaf);
-            }
-          }
-          break;
-        }
-        case "rock": {
-          const c = pick(["#6e6873", "#5f5d68", "#7a7078"]);
-          g.add(blobTris(3, 6, rnd, 0.45), scale(translate(clone(base), 0, 0.25 * s, 0), 1.3 * s, 0.85 * s, 1.1 * s), c);
-          break;
-        }
-        case "stone": {
-          const m = rotateZ(clone(base), (rnd() - 0.5) * 0.12);
-          g.add(frustumTris(4, 0.68), scale(clone(m), 0.75 * s, 3.3 * s, 0.5 * s), rgb("#8b8494"), 0, [0, 0.4, 0]);
-          // A faint rune on each stone.
-          g.box(at(m, 0, 1.6 * s, 0.33 * s, 0.08 * s, 0.9 * s, 0.05), rgb("#7fe8d6"), 0.75);
-          g.box(at(m, 0, 1.75 * s, 0.33 * s, 0.4 * s, 0.07 * s, 0.05), rgb("#7fe8d6"), 0.75);
-          break;
-        }
-        case "lantern": {
-          const wood = rgb("#3a2a20");
-          g.box(at(base, 0, 1.25, 0, 0.14, 2.5, 0.14), wood);
-          g.box(at(base, 0.28, 2.42, 0, 0.62, 0.08, 0.08), wood);
-          g.box(at(base, 0.52, 2.12, 0, 0.26, 0.34, 0.26), rgb("#ffc27a"), 1);
-          g.box(at(base, 0.52, 2.32, 0, 0.32, 0.06, 0.32), rgb("#2a221c"));
-          break;
-        }
-        case "sandbag": {
-          const m = rotateY(translate(identity(), p.x, 0, p.z), p.rot - Math.PI / 2);
-          for (let k = -1; k <= 1; k++) g.box(at(m, k * 0.64, 0.2, 0, 0.62, 0.4, 0.6), pick(["#a08f6c", "#94845f", "#ab9a76"]));
-          for (const k of [-0.5, 0.5]) g.box(at(m, k * 0.64, 0.58, 0, 0.6, 0.36, 0.56), pick(["#a08f6c", "#94845f", "#ab9a76"]));
-          break;
-        }
-        case "crate": {
-          const wood = rgb("#7d5b3b");
-          const dark = rgb("#4e3826");
-          g.box(at(base, 0, 0.5, 0, 1.1, 1.0, 1.1), wood);
-          for (const [x, z] of [[-0.53, -0.53], [0.53, -0.53], [-0.53, 0.53], [0.53, 0.53]]) g.box(at(base, x, 0.5, z, 0.1, 1.02, 0.1), dark);
-          g.box(at(base, 0, 1.0, 0, 1.14, 0.06, 0.2), dark);
-          // Bundles of cash.
-          for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.3, 1.08, 0.25, 0.26, 0.1, 0.14), rgb(k % 2 ? "#9bbf7e" : "#c8dca8"));
-          // A shovel or a pick left leaning on some of them.
-          if (p.rot > 1) {
-            const m = rotateZ(translate(clone(base), 0.66, 0, -0.2), 0.32);
-            g.box(at(m, 0, 0.72, 0, 0.045, 1.2, 0.045), rgb("#8a6a48"));
-            g.box(at(m, 0, 0.16, 0, 0.2, 0.26, 0.03), rgb("#6d6a6e"));
-            g.box(at(m, 0, 1.33, 0, 0.16, 0.04, 0.04), rgb("#5a4632"));
-          } else if (p.rot < 0.5) {
-            const m = rotateX(translate(clone(base), 0.1, 0, 0.62), -0.3);
-            g.box(at(m, 0, 0.6, 0, 0.05, 1.2, 0.05), rgb("#8a6a48"));
-            g.box(at(m, 0, 1.18, 0, 0.62, 0.07, 0.06), rgb("#5f5c62"));
-          }
-          break;
-        }
-        case "barrel": {
-          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
-          const wood = rgb(["#6b4a32", "#5e4130", "#4f5a4a"][Math.floor(lr() * 3)]);
-          const iron = rgb("#2f2a2a");
-          g.add(frustumTris(10, 1), scale(clone(base), 0.34, 0.95, 0.34), wood, 0, [0, 0.5, 0]);
-          g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.3, 0), 0.37, 0.36, 0.37), shade(wood, 1.06), 0, [0, 0.5, 0]);
-          for (const y of [0.14, 0.78]) g.add(frustumTris(10, 1), scale(translate(clone(base), 0, y, 0), 0.355, 0.06, 0.355), iron, 0, [0, 0.5, 0]);
-          g.add(frustumTris(10, 1), scale(translate(clone(base), 0, 0.94, 0), 0.3, 0.025, 0.3), shade(wood, 0.7), 0, [0, 0.5, 0]);
-          break;
-        }
-        case "sacks": {
-          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
-          const cloth = ["#a08f6c", "#94845f", "#b3a27c"];
-          for (const [x, y, z, r] of [[-0.3, 0.17, 0, 0.2], [0.3, 0.17, 0.05, -0.3], [0, 0.17, 0.42, 1.4], [0.02, 0.45, 0.12, 0.5]]) {
-            const m = rotateY(translate(clone(base), x, y, z), r);
-            g.add(blobTris(3, 6, lr, 0.18), scale(m, 0.36, 0.2, 0.26), rgb(cloth[Math.floor(lr() * 3)]));
-            g.box(at(m, 0.3, 0.04, 0, 0.1, 0.08, 0.1), rgb("#6a5a40"));
-          }
-          break;
-        }
-        case "woodpile": {
-          // Split logs stacked between two pairs of stakes, and a chopping block with the axe in it.
-          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
-          const logs = ["#5a4030", "#6b4a32", "#4e3826"];
-          for (let row = 0; row < 3; row++) {
-            const n = 5 - row;
-            for (let k = 0; k < n; k++) {
-              const z = (k - (n - 1) / 2) * 0.27;
-              const len = 1.7 + lr() * 0.2;
-              const m = rotateZ(translate(clone(base), len / 2 + (lr() - 0.5) * 0.12, 0.13 + row * 0.235, z), Math.PI / 2);
-              g.add(frustumTris(7, 1), scale(m, 0.13, len, 0.13), rgb(logs[Math.floor(lr() * 3)]), 0, [0, 0.5, 0]);
-            }
-          }
-          for (const x of [-0.95, 0.95]) for (const z of [-0.72, 0.72]) g.box(at(base, x, 0.45, z, 0.08, 0.9, 0.08), rgb("#3e2c20"));
-          const block = translate(clone(base), -1.25, 0, 0);
-          g.add(frustumTris(9, 0.92), scale(clone(block), 0.3, 0.48, 0.3), rgb("#6e5038"), 0, [0, 0.5, 0]);
-          g.add(frustumTris(9, 1), scale(translate(clone(block), 0, 0.48, 0), 0.276, 0.01, 0.276), rgb("#b08a5c"), 0, [0, 0.5, 0]);
-          const axe = rotateZ(translate(clone(block), 0.02, 0.5, 0), -0.55);
-          g.box(at(axe, 0, 0.32, 0, 0.045, 0.66, 0.045), rgb("#8a6a48"));
-          g.box(at(axe, 0.06, 0.07, 0, 0.17, 0.13, 0.035), rgb("#6d6a6e"));
-          // Splinters and a split log on the ground.
-          for (let k = 0; k < 4; k++) g.box(at(rotateY(clone(block), lr() * 6), -0.45 - lr() * 0.2, 0.02, (lr() - 0.5) * 0.6, 0.18, 0.03, 0.05), rgb("#9a7650"));
-          break;
-        }
-        case "bedroll": {
-          const lr = mulberry32(Math.floor(p.x * 1000) ^ Math.floor(p.z * 7919));
-          const wool = rgb(["#7a3b3b", "#4d5e46", "#4a506e", "#7a6a3e"][Math.floor(lr() * 4)]);
-          g.box(at(base, 0, 0.05, 0, 0.78, 0.1, 1.85), shade(wool, 0.8));
-          g.box(at(base, 0.04, 0.12, 0.25, 0.74, 0.06, 1.2), wool);
-          // The turned-back corner and the rolled pillow.
-          g.box(at(rotateY(clone(base), 0.2), 0.12, 0.16, -0.3, 0.5, 0.04, 0.4), shade(wool, 1.2));
-          const pillow = rotateZ(translate(clone(base), 0.36, 0.13, -0.78), Math.PI / 2);
-          g.add(frustumTris(7, 1), scale(pillow, 0.12, 0.72, 0.12), rgb("#c8b896"), 0, [0, 0.5, 0]);
-          break;
-        }
-        case "post": {
-          const m = rotateZ(clone(base), p.rot * 0.4);
-          g.box(at(m, 0, 0.7 * s, 0, 0.16, 1.4 * s, 0.16), rgb("#4b3d31"));
-          break;
-        }
-        case "ruin": {
-          // A broken stone wall: blocks of uneven height, the top course falling away.
-          const len = p.len ?? 4;
-          const h = p.h ?? 2;
-          const n = Math.max(2, Math.round(len / 0.62));
-          const bw = len / n;
-          for (let k = 0; k < n; k++) {
-            const x = -len / 2 + bw * (k + 0.5);
-            const edge = Math.min(k, n - 1 - k) / Math.max(1, n / 2);
-            const top = h * (0.45 + 0.55 * Math.min(1, edge * 1.6 + 0.2) * (0.75 + rnd() * 0.25));
-            const c = pick(["#7d7479", "#6d6670", "#857a74", "#736a66"]);
-            g.box(at(base, x, top / 2, 0, bw * 0.98, top, 0.62), c);
-            if (rnd() < 0.35) g.box(at(base, x + (rnd() - 0.5) * 0.2, top + 0.12, (rnd() - 0.5) * 0.15, bw * 0.7, 0.24, 0.5), shade(c, 0.9));
-          }
-          // A darker footing course.
-          g.box(at(base, 0, 0.15, 0, len, 0.3, 0.7), rgb("#57505a"));
-          break;
-        }
-        case "bank": {
-          // Earth heaped up beside the ditch, lumpy along its length.
-          const len = p.len ?? 4;
-          const n = Math.max(2, Math.round(len / 1.4));
-          for (let k = 0; k < n; k++) {
-            const x = -len / 2 + (len / n) * (k + 0.5);
-            const c = pick(["#5e4a36", "#6a5440", "#54432f"]);
-            g.add(blobTris(4, 8, rnd, 0.25), scale(translate(clone(base), x, -0.1, 0), 1.25, (p.h ?? 0.8) * (0.7 + rnd() * 0.25), 1.15), c);
-          }
-          break;
-        }
-        case "tower": {
-          // The water tower: four splayed legs, braces, a tank with a pointed roof and a ladder.
-          const wood = rgb("#4a3a2e");
-          const legH = 6.6;
-          for (let k = 0; k < 4; k++) {
-            const a = Math.PI / 4 + (k * Math.PI) / 2;
-            const leg = rotateX(rotateY(translate(clone(base), Math.cos(a) * 2.3, 0, Math.sin(a) * 2.3), -a + Math.PI / 2), -0.08);
-            g.box(at(leg, 0, legH / 2, 0, 0.26, legH, 0.26), wood);
-          }
-          for (const y of [2.2, 4.6]) {
-            for (let k = 0; k < 4; k++) {
-              const m = rotateY(translate(clone(base), 0, y, 0), (k * Math.PI) / 2);
-              g.box(at(m, 0, 0, 2.15 - y * 0.03, 3.1 - y * 0.08, 0.14, 0.12), wood);
-            }
-          }
-          const tank = translate(clone(base), 0, legH, 0);
-          g.box(at(tank, 0, 0.05, 0, 3.6, 0.15, 3.6), rgb("#3a2e26"));
-          g.add(frustumTris(12, 1), scale(clone(tank), 1.75, 2.4, 1.75), rgb("#6e5440"), 0, [0, 0.5, 0]);
-          for (const y of [0.5, 1.4, 2.2]) g.add(frustumTris(12, 1), scale(translate(clone(tank), 0, y, 0), 1.8, 0.08, 1.8), rgb("#2f2a2a"), 0, [0, 0.5, 0]);
-          g.add(frustumTris(12, 0), scale(translate(clone(tank), 0, 2.4, 0), 2.0, 1.2, 2.0), rgb("#5a3a34"), 0, [0, 0.3, 0]);
-          // The ladder up one leg.
-          const lad = translate(clone(base), 0, 0, 2.5);
-          for (const x of [-0.22, 0.22]) g.box(at(lad, x, legH / 2, 0, 0.06, legH, 0.06), wood);
-          for (let y = 0.4; y < legH; y += 0.45) g.box(at(lad, 0, y, 0, 0.44, 0.04, 0.05), wood);
-          break;
-        }
-        case "cart": {
-          // A broken cart off the side of the road, one wheel lying in the grass.
-          const wood = rgb("#6b4a32");
-          const dark = rgb("#3e2c20");
-          const tilt = rotateZ(clone(base), 0.16);
-          g.box(at(tilt, 0, 0.75, 0, 1.6, 0.12, 2.8), wood);
-          for (const x of [-0.8, 0.8]) g.box(at(tilt, x, 1.0, 0, 0.08, 0.45, 2.8), wood);
-          g.box(at(tilt, 0, 1.0, 1.4, 1.6, 0.45, 0.08), wood);
-          for (const x of [-0.35, 0.35]) g.box(at(rotateX(clone(tilt), 0.25), x, 0.5, -2.2, 0.09, 0.09, 1.9), dark);
-          const wheel = rotateZ(translate(clone(base), 0.9, 0.62, 0.3), Math.PI / 2);
-          g.add(frustumTris(10, 1), scale(wheel, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
-          const fallen = translate(clone(base), -1.7, 0.05, -0.6);
-          g.add(frustumTris(10, 1), scale(fallen, 0.62, 0.1, 0.62), dark, 0, [0, 0.5, 0]);
-          for (let k = 0; k < 3; k++) g.box(at(base, (k - 1) * 0.5, 0.95, 0.5 + (k % 2) * 0.4, 0.4, 0.35, 0.4), rgb(k % 2 ? "#a08f6c" : "#94845f"));
-          break;
-        }
-        case "sign": {
-          // A signpost by the south gap: two boards pointing down the road and back to camp.
-          const wood = rgb("#4b3d31");
-          g.box(at(base, 0, 1.2, 0, 0.14, 2.4, 0.14), wood);
-          g.box(at(rotateY(translate(clone(base), 0, 2.0, 0), 1.4), 0.35, 0, 0, 0.9, 0.24, 0.05), rgb("#8a6e4e"));
-          g.box(at(rotateY(translate(clone(base), 0, 1.6, 0), -1.9), 0.35, 0, 0, 0.8, 0.22, 0.05), rgb("#7a5f42"));
-          break;
-        }
-        case "pebble": {
-          const c = pick(["#6e6873", "#5f5d68", "#7a7078", "#857a74"]);
-          g.add(blobTris(2, 5, rnd, 0.45), scale(translate(clone(base), 0, 0.02, 0), 1.2 * s, 0.55 * s, s), c);
-          break;
-        }
-                case "tuft": {
-          const n = 3 + Math.floor(rnd() * 3);
-          for (let k = 0; k < n; k++) {
-            const c = pick(["#6b7344", "#a89a5c", "#8a5a3a", "#5d6a44", "#b0a46a"]);
-            const m = rotateZ(rotateY(clone(base), k * 1.7), (rnd() - 0.5) * 0.7);
-            g.add(frustumTris(3, 0), scale(m, 0.07 * s, (0.4 + rnd() * 0.5) * s, 0.07 * s), c, 0, [0, 0.3, 0]);
-          }
-          break;
-        }
-      }
-    }
-    this.buildCamp(g);
-    return g;
+  /** Put a static mesh on the GPU and draw it from now on, while `shown()` holds. */
+  protected upload(geo: Geo, shown: () => boolean = () => true): Mesh {
+    const gl = this.gl;
+    const data = new Float32Array(geo.data);
+    const vao = gl.createVertexArray()!;
+    gl.bindVertexArray(vao);
+    const buf = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 40, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 40, 12);
+    gl.enableVertexAttribArray(7);
+    gl.vertexAttribPointer(7, 4, gl.FLOAT, false, 40, 24);
+    gl.bindVertexArray(null);
+    const mesh = { vao, buf, count: data.length / 10, shown };
+    this.meshes.push(mesh);
+    return mesh;
   }
 
-  /** The fire pit in the middle of the camp and the four stations around it. */
-  private buildCamp(g: Geo): void {
-    const rnd = mulberry32(91);
-    // The fire pit: a ring of stones round crossed logs and embers. The flames are drawn every frame.
-    for (let k = 0; k < 9; k++) {
-      const a = (k / 9) * Math.PI * 2;
-      const m = rotateY(translate(identity(), Math.cos(a) * 0.78, 0.08, Math.sin(a) * 0.78), rnd() * 6);
-      g.add(blobTris(3, 6, rnd, 0.4), scale(m, 0.26, 0.2, 0.22), rgb(["#6e6873", "#5f5d68", "#7a7078"][k % 3]));
-    }
-    for (let k = 0; k < 3; k++) {
-      const m = rotateZ(rotateY(translate(identity(), 0, 0.14, 0), (k / 3) * Math.PI), 0.12);
-      g.box(at(m, 0, 0, 0, 1.15, 0.14, 0.16), rgb("#3e2c20"));
-    }
-    for (let k = 0; k < 6; k++) g.box(at(rotateY(identity(), k), (rnd() - 0.5) * 0.6, 0.06, (rnd() - 0.5) * 0.6, 0.14, 0.08, 0.14), rgb("#ff8a3d"), 1);
-    // A cooking pot hung from a tripod over the flames.
-    const apex = 1.55;
-    for (let k = 0; k < 3; k++) {
-      const a = Math.PI / 2 + (k * Math.PI * 2) / 3;
-      const t = Math.atan2(1.05, apex);
-      const m = rotateZ(rotateY(translate(identity(), Math.cos(a) * 1.05, 0, Math.sin(a) * 1.05), Math.PI - a), -t);
-      g.box(at(m, 0, Math.hypot(1.05, apex) / 2, 0, 0.06, Math.hypot(1.05, apex), 0.06), rgb("#3e2c20"));
-    }
-    g.box(at(identity(), 0, (apex + 1.0) / 2, 0, 0.02, apex - 1.0, 0.02), rgb("#2a2622"));
-    const pot = translate(identity(), 0, 0.64, 0);
-    g.add(frustumTris(10, 1.12), scale(clone(pot), 0.22, 0.32, 0.22), rgb("#2a2622"), 0, [0, 0.5, 0]);
-    g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.3, 0), 0.265, 0.04, 0.265), rgb("#3a3430"), 0, [0, 0.5, 0]);
-    g.add(frustumTris(10, 1), scale(translate(clone(pot), 0, 0.27, 0), 0.23, 0.02, 0.23), rgb("#8a6a3a"), 0.25, [0, 0.5, 0]);
-    g.box(at(pot, 0, 0.36, 0, 0.5, 0.02, 0.02), rgb("#2a2622"));
-    // Logs to sit on.
-    for (const a of [0.4, 2.5, 4.4]) {
-      const m = rotateY(translate(identity(), Math.cos(a) * 2.2, 0.2, Math.sin(a) * 2.2), -a + Math.PI / 2);
-      g.add(frustumTris(7, 1), scale(rotateZ(clone(m), Math.PI / 2), 0.2, 1.3, 0.2), rgb("#5a4030"), 0, [0, 0.5, 0]);
-    }
-    for (const st of STATIONS) {
-      const m = rotateY(translate(identity(), st.x, 0, st.z), st.rot);
-      if (st.id === Station.Armory) this.buildArmory(g, m);
-      else if (st.id === Station.Bench) this.buildBench(g, m);
-      else if (st.id === Station.Supply) this.buildSupply(g, m);
-      else if (st.id === Station.Muster) this.buildMuster(g, m);
-      else this.buildClockTower(g, m);
-    }
+  /** Drop every effect in flight: particles, beams, stains, flashes, acid and gas. */
+  protected clearEffects(): void {
+    this.particles.length = 0;
+    this.beams.length = 0;
+    this.decals.length = 0;
+    this.lights.length = 0;
+    this.acid.length = 0;
+    this.clouds.length = 0;
+    this.flash = 0;
   }
 
-  /** The palisade: sharpened stakes with rails behind, and a frame over each gate. */
-  private buildPalisade(): Geo {
-    const g = new Geo();
-    const rnd = mulberry32(17);
-    const woods = ["#6e5034", "#7d5b3b", "#5e4430", "#846244"].map(rgb);
-    for (const o of STAKES) {
-      const c = woods[Math.floor(rnd() * woods.length)];
-      const r = o.r * 0.62;
-      const m = rotateY(translate(identity(), o.x, 0, o.z), rnd() * 6);
-      g.add(frustumTris(5, 1), scale(clone(m), r, o.h - 0.3, r), c, 0, [0, 0.5, 0]);
-      g.add(frustumTris(5, 0), scale(translate(clone(m), 0, o.h - 0.3, 0), r, 0.42, r), shade(c, 1.15), 0, [0, 0.3, 0]);
-    }
-    // Two rails on the inside, lashing the stakes together.
-    const seg = 64;
-    for (let k = 0; k < seg; k++) {
-      const a0 = (k / seg) * Math.PI * 2;
-      const a1 = ((k + 1) / seg) * Math.PI * 2;
-      const am = (a0 + a1) / 2;
-      const x = Math.cos(am) * (WALL_R - 0.32);
-      const z = Math.sin(am) * (WALL_R - 0.32);
-      if (GATES.some((gt) => gt.outer && Math.hypot(x - gt.x, z - gt.z) < gt.half + 1.2)) continue;
-      const len = 2 * Math.sin((a1 - a0) / 2) * (WALL_R - 0.32) + 0.1;
-      const m = rotateY(translate(identity(), x, 0, z), -am + Math.PI / 2);
-      for (const y of [0.55, 1.55]) g.box(at(m, 0, y, 0, len, 0.12, 0.08), rgb("#4e3826"));
-    }
-    // A frame over every gate, with a lantern hook.
-    for (const gt of GATES) {
-      if (!gt.outer) continue;
-      const m = rotateY(translate(identity(), gt.x, 0, gt.z), Math.atan2(-gt.tz, gt.tx));
-      for (const sd of [-1, 1]) g.box(at(m, sd * (gt.half + 0.15), 1.6, 0, 0.32, 3.2, 0.32), rgb("#5a4030"));
-      g.box(at(m, 0, 3.25, 0, gt.half * 2 + 0.9, 0.26, 0.34), rgb("#4e3826"));
-      g.box(at(m, 0, 2.95, 0, gt.half * 2 + 0.3, 0.1, 0.12), rgb("#3e2c20"));
-    }
-    return g;
-  }
-
-  /** The firing steps: an earth bank inside the palisade, plank-topped, ramped on the camp side. */
-  private buildSteps(): Geo {
-    const g = new Geo();
-    const r0 = WALL_R - 3.6;
-    const r1 = WALL_R - 2.2;
-    const r2 = WALL_R - 0.25;
-    const H = STEP_H;
-    const seg = 180;
-    const lane = (a: number) => {
-      const x = Math.cos(a) * (WALL_R - 1.5);
-      const z = Math.sin(a) * (WALL_R - 1.5);
-      return GATES.some((gt) => gt.outer && Math.abs((x - gt.x) * gt.tx + (z - gt.z) * gt.tz) < gt.half + 0.5);
-    };
-    const earth = rgb("#5c4a3a");
-    const planks = [rgb("#8a6a48"), rgb("#7a5c3e")];
-    const P = (r: number, a: number, y: number) => [Math.cos(a) * r, y, Math.sin(a) * r];
-    const quad = (p: number[][], c: Vec3, inside: number[]) => {
-      const t = [...p[0], ...p[1], ...p[2], ...p[0], ...p[2], ...p[3]];
-      g.add(t, identity(), c, 0, inside as Vec3);
-    };
-    for (let k = 0; k < seg; k++) {
-      const a0 = (k / seg) * Math.PI * 2;
-      const a1 = ((k + 1) / seg) * Math.PI * 2;
-      const am = (a0 + a1) / 2;
-      if (lane(am)) continue;
-      const under = P((r0 + r2) / 2, am, -3);
-      quad([P(r0, a0, 0), P(r1, a0, H), P(r1, a1, H), P(r0, a1, 0)], earth, under);
-      quad([P(r1, a0, H), P(r2, a0, H), P(r2, a1, H), P(r1, a1, H)], planks[k % 2], under);
-      // Close the bank where it stops at a gate.
-      for (const [a, b] of [[a0, a1], [a1, a0]]) {
-        if (!lane(a + (a - b))) continue;
-        const inner = P((r1 + r2) / 2, (a + b) / 2, H / 2);
-        quad([P(r0, a, 0), P(r1, a, H), P(r2, a, H), P(r2, a, 0)], shade(earth, 0.8), inner);
-      }
-    }
-    return g;
-  }
-
-  /** The sniper nest: a plank platform on four legs, railed and roofed, its ladder toward the fire. */
-  private buildNest(): Geo {
-    const g = new Geo();
-    const o = rotateY(translate(identity(), NEST.x, 0, NEST.z), NEST.rot);
-    const h = NEST.h;
-    const e = NEST.half;
-    const wood = rgb("#6e5034");
-    const dark = rgb("#4e3826");
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) g.box(at(o, sx * (e - 0.2), (h + 2.6) / 2, sz * (e - 0.2), 0.2, h + 2.6, 0.2), dark);
-    // Cross braces on the two sides and the back.
-    for (const sx of [-1, 1]) {
-      const m = rotateX(translate(clone(o), sx * (e - 0.2), h / 2, 0), Math.atan2(2 * (e - 0.2), h) * sx);
-      g.box(at(m, 0, 0, 0, 0.08, Math.hypot(h, 2 * (e - 0.2)), 0.12), wood);
-    }
-    {
-      const m = rotateZ(translate(clone(o), 0, h / 2, -(e - 0.2)), Math.atan2(2 * (e - 0.2), h));
-      g.box(at(m, 0, 0, 0, 0.12, Math.hypot(h, 2 * (e - 0.2)), 0.08), wood);
-    }
-    g.box(at(o, 0, h - 0.1, 0, 2 * e, 0.2, 2 * e), rgb("#7d5b3b"));
-    // Railings, open where the ladder comes up.
-    for (const [x, z, w, d] of [[0, -e, 2 * e, 0.08], [-e, 0, 0.08, 2 * e], [e, 0, 0.08, 2 * e], [-e / 2 - 0.3, e, e - 0.6, 0.08], [e / 2 + 0.3, e, e - 0.6, 0.08]]) {
-      g.box(at(o, x, h + 1.0, z, w, 0.1, d), wood);
-      g.box(at(o, x, h + 0.5, z, w, 0.08, d), dark);
-    }
-    // A roof of planks.
-    g.box(at(rotateX(clone(o), -0.12), 0, h + 2.75, 0.3, 2 * e + 0.5, 0.12, 2 * e + 0.6), rgb("#5a4030"));
-    // The ladder, leaning a little.
-    const lm = rotateX(translate(clone(o), 0, 0, e + 0.75), -0.16);
-    for (const sx of [-0.28, 0.28]) g.box(at(lm, sx, h / 2 + 0.1, 0, 0.07, h + 0.3, 0.07), dark);
-    for (let y = 0.35; y < h; y += 0.38) g.box(at(lm, 0, y, 0, 0.56, 0.05, 0.06), wood);
-    return g;
-  }
-
-  /** The muster board: a notice board on two posts, pinned with the roles, under a little roof. */
-  private buildMuster(g: Geo, o: Mat4): void {
-    const dark = rgb("#4e3826");
-    for (const x of [-0.75, 0.75]) g.box(at(o, x, 1.1, 0, 0.12, 2.2, 0.12), dark);
-    g.box(at(o, 0, 1.45, 0.02, 1.6, 1.1, 0.06), rgb("#8a6e4e"));
-    g.box(at(rotateX(clone(o), -0.35), 0, 2.28, -0.12, 1.9, 0.06, 0.6), rgb("#5a4030"));
-    const notes: [number, number, string][] = [[-0.45, 1.65, "#ff9a5a"], [0, 1.6, "#c9a0ff"], [0.45, 1.66, "#7ecbff"], [-0.3, 1.2, "#f1e6c8"], [0.3, 1.18, "#f1e6c8"]];
-    for (const [x, y, c] of notes) g.box(at(rotateZ(translate(clone(o), x, y, 0.06), (x * 7) % 0.3 - 0.15), 0, 0, 0, 0.34, 0.4, 0.01), rgb(c), 0.15);
-  }
-
-  /** The armory: a counter under a striped awning, guns on the back wall. Local +z faces the fire. */
-  private buildArmory(g: Geo, o: Mat4): void {
-    const wood = rgb("#7d5b3b");
-    const dark = rgb("#4e3826");
-    const brass = rgb("#c9a45c");
-    // A plank floor, four posts and the back wall.
-    g.box(at(o, 0, 0.05, 0, 2.3, 0.1, 1.7), rgb("#5a4030"));
-    for (const x of [-1.08, 1.08]) {
-      g.box(at(o, x, 1.25, 0.75, 0.14, 2.5, 0.14), dark);
-      g.box(at(o, x, 1.45, -0.7, 0.14, 2.9, 0.14), dark);
-    }
-    g.box(at(o, 0, 1.4, -0.7, 2.16, 2.6, 0.1), rgb("#6b4a32"));
-    // Rifles racked on the back wall, and boxes of rounds on a shelf.
-    for (let k = 0; k < 5; k++) {
-      const x = -0.8 + k * 0.4;
-      const m = rotateZ(translate(clone(o), x, 1.75, -0.6), (k % 2 ? 1 : -1) * 0.06);
-      g.box(at(m, 0, 0, 0, 0.07, 0.95, 0.06), rgb(k % 2 ? "#3a3d45" : "#4a3a2a"));
-      g.box(at(m, 0, -0.35, 0.02, 0.09, 0.28, 0.08), wood);
-    }
-    g.box(at(o, 0, 1.08, -0.52, 2.0, 0.06, 0.3), wood);
-    for (let k = 0; k < 6; k++) g.box(at(o, -0.8 + k * 0.32, 1.19, -0.52, 0.22, 0.16, 0.2), rgb(["#6f7a46", "#b5893e", "#8a3f33", "#4f6a70"][k % 4]));
-    // The counter, with a painted board and the goods on top.
-    g.box(at(o, 0, 0.55, 0.55, 2.16, 1.0, 0.45), wood);
-    g.box(at(o, 0, 1.08, 0.58, 2.3, 0.07, 0.56), rgb("#a07a50"));
-    g.box(at(o, 0, 0.62, 0.785, 1.5, 0.32, 0.02), rgb("#e8d9b5"));
-    g.box(at(o, 0, 0.62, 0.79, 0.34, 0.2, 0.02), rgb("#c8553d"));
-    g.box(at(o, -0.7, 1.2, 0.55, 0.36, 0.18, 0.26), brass);
-    g.box(at(o, -0.7, 1.3, 0.55, 0.3, 0.04, 0.2), rgb("#8a6c34"));
-    g.box(at(o, 0.1, 1.15, 0.5, 0.8, 0.07, 0.12), rgb("#2b2826"));
-    g.box(at(o, 0.3, 1.13, 0.5, 0.18, 0.12, 0.08), rgb("#4b3d31"));
-    for (let k = 0; k < 3; k++) g.box(at(o, 0.75, 1.17 + k * 0.1, 0.6, 0.3, 0.1, 0.2), rgb(k % 2 ? "#6f7a46" : "#5d6a3e"));
-    // A striped awning sloping down to the front, with a scalloped edge.
-    const slope = Math.atan2(0.5, 1.85);
-    const len = Math.hypot(0.5, 1.85) + 0.15;
-    for (let k = 0; k < 6; k++) {
-      const x = -1.0 + k * 0.4;
-      const c = rgb(k % 2 ? "#efe3c8" : "#c8553d");
-      g.box(at(rotateX(translate(clone(o), x, 2.72, 0.12), slope), 0, 0, 0, 0.4, 0.05, len), c);
-      g.box(at(o, x, 2.36, 1.08, 0.4, 0.2, 0.03), c);
-    }
-    // Crossed guns on a board above the awning: the armory's sign.
-    g.box(at(o, 0, 3.15, -0.72, 1.2, 0.46, 0.08), dark);
-    for (const a of [-0.5, 0.5]) g.box(at(rotateZ(translate(clone(o), 0, 3.15, -0.66), a), 0, 0, 0, 0.75, 0.07, 0.03), brass, 0.35);
-  }
-
-  /** The upgrade bench: a workbench with a vise, tools on a pegboard and a blueprint under a lamp. */
-  private buildBench(g: Geo, o: Mat4): void {
-    const wood = rgb("#7a5a3c");
-    const dark = rgb("#43301f");
-    const iron = rgb("#3a3d45");
-    g.box(at(o, 0, 0.92, -0.1, 2.3, 0.1, 0.95), wood);
-    for (const x of [-1.05, 1.05]) for (const z of [-0.5, 0.3]) g.box(at(o, x, 0.45, z, 0.12, 0.9, 0.12), dark);
-    g.box(at(o, 0, 0.3, -0.1, 2.1, 0.06, 0.8), dark);
-    // The pegboard behind, with tools hanging on it.
-    for (const x of [-1.05, 1.05]) g.box(at(o, x, 1.25, -0.58, 0.1, 2.5, 0.1), dark);
-    g.box(at(o, 0, 1.75, -0.6, 2.2, 1.1, 0.05), rgb("#8a6e4e"));
-    const tools: [number, number, number, number, string][] = [[-0.8, 1.8, 0.05, 0.5, "#3a3d45"], [-0.55, 1.85, 0.3, 0.06, "#6b4128"], [-0.25, 1.7, 0.05, 0.6, "#3a3d45"], [0.1, 1.9, 0.22, 0.22, "#c9a45c"], [0.45, 1.75, 0.06, 0.45, "#6b4128"], [0.8, 1.8, 0.28, 0.06, "#3a3d45"]];
-    for (const [x, y, w, h, c] of tools) g.box(at(o, x, y, -0.56, w, h, 0.04), rgb(c));
-    // A vise on the right, a box of parts on the left.
-    g.box(at(o, 0.85, 1.07, 0.25, 0.3, 0.2, 0.22), iron);
-    g.box(at(o, 0.85, 1.2, 0.38, 0.4, 0.04, 0.04), iron);
-    g.box(at(o, -0.8, 1.06, -0.2, 0.45, 0.18, 0.35), rgb("#6b5a3a"));
-    for (let k = 0; k < 4; k++) g.box(at(o, -0.92 + k * 0.08, 1.17, -0.2, 0.05, 0.05, 0.05), rgb("#c9a45c"));
-    // The blueprint, glowing faintly, and the lamp over it.
-    g.box(at(rotateY(clone(o), 0.12), 0, 0.975, 0.05, 0.9, 0.01, 0.6), rgb("#7fb8e8"), 0.45);
-    g.box(at(o, 0.35, 1.3, -0.45, 0.04, 0.7, 0.04), iron);
-    g.box(at(o, 0.35, 1.65, -0.25, 0.04, 0.04, 0.45), iron);
-    g.add(frustumTris(8, 0.4), scale(rotateX(translate(clone(o), 0.35, 1.68, -0.02), Math.PI), 0.15, 0.14, 0.15), rgb("#2f4a52"), 0, [0, 0.5, 0]);
-    g.box(at(o, 0.35, 1.53, -0.02, 0.1, 0.03, 0.1), rgb("#ffe3a0"), 1);
-  }
-
-  /** The supply tent: an A-frame of canvas, a medic chest and a field radio in front. */
-  private buildSupply(g: Geo, o: Mat4): void {
-    const canvas = rgb("#a59a7a");
-    const dark = rgb("#4e3826");
-    const lean = 0.62;
-    for (const side of [-1, 1]) {
-      const m = rotateZ(translate(clone(o), side * 0.62, 0.95, -0.25), side * lean);
-      g.box(at(m, 0, 0, 0, 0.05, 2.25, 2.1), side < 0 ? canvas : shade(canvas, 0.88));
-    }
-    g.box(at(o, 0, 0.98, -1.3, 1.9, 1.9, 0.04), shade(canvas, 0.75));
-    for (const z of [0.8, -1.3]) g.box(at(o, 0, 1.0, z, 0.08, 2.0, 0.08), dark);
-    g.box(at(o, 0, 1.98, -0.25, 0.08, 0.08, 2.3), dark);
-    // The medic chest, white with a red cross.
-    g.box(at(o, -0.55, 0.3, 1.05, 0.7, 0.6, 0.5), rgb("#e8e2d0"));
-    g.box(at(o, -0.55, 0.32, 1.31, 0.42, 0.12, 0.02), rgb("#c8352d"));
-    g.box(at(o, -0.55, 0.32, 1.31, 0.12, 0.42, 0.02), rgb("#c8352d"));
-    // The field radio on a crate, its aerial up and a light that blinks (drawn each frame).
-    g.box(at(o, 0.55, 0.3, 1.05, 0.65, 0.6, 0.55), rgb("#7d5b3b"));
-    g.box(at(o, 0.55, 0.78, 1.05, 0.5, 0.36, 0.32), rgb("#4f5a3e"));
-    g.box(at(o, 0.55, 0.8, 1.22, 0.36, 0.2, 0.02), rgb("#2b2826"));
-    g.box(at(o, 0.72, 1.4, 0.95, 0.025, 1.0, 0.025), rgb("#2b2826"));
-    // Sacks heaped inside.
-    for (let k = 0; k < 3; k++) g.add(blobTris(3, 6, mulberry32(k + 5), 0.3), scale(translate(clone(o), -0.4 + k * 0.4, 0.25, -0.8), 0.3, 0.3, 0.3), rgb(k % 2 ? "#94845f" : "#a08f6c"));
-  }
-
-  /** The wave clock: a wooden tower with a clock on both faces, a bell on top and a winch at its foot. */
-  private buildClockTower(g: Geo, o: Mat4): void {
-    const wood = rgb("#5a4030");
-    const dark = rgb("#3e2c20");
-    const brass = rgb("#c9a45c");
-    for (const x of [-0.55, 0.55]) for (const z of [-0.55, 0.55]) g.box(at(o, x, 2.6, z, 0.16, 5.2, 0.16), dark);
-    g.box(at(o, 0, 1.1, 0, 1.1, 2.2, 1.1), wood);
-    for (const y of [2.2, 4.4, 5.2]) g.box(at(o, 0, y, 0, 1.3, 0.12, 1.3), dark);
-    g.box(at(o, 0, CLOCK_Y, 0, 1.08, 1.6, 1.08), shade(wood, 1.1));
-    // A pointed roof over the bell.
-    g.add(frustumTris(4, 0), scale(rotateY(translate(clone(o), 0, 5.26, 0), Math.PI / 4), 1.05, 0.9, 1.05), rgb("#5a3a34"), 0, [0, 0.3, 0]);
-    g.add(frustumTris(10, 0.35), scale(translate(clone(o), 0, 4.5, 0), 0.24, 0.36, 0.24), brass, 0, [0, 0.4, 0]);
-    // A clock face toward the fire and one toward the field. The hands are drawn every frame.
-    for (const side of [1, -1]) {
-      const face = rotateX(translate(clone(o), 0, CLOCK_Y, side * 0.55), side * Math.PI / 2);
-      g.add(frustumTris(24, 1), scale(clone(face), 0.5, 0.06, 0.5), brass, 0, [0, 0.5, 0]);
-      g.add(frustumTris(24, 1), scale(clone(face), 0.43, 0.08, 0.43), rgb("#f1e6c8"), 0.25, [0, 0.5, 0]);
-      for (let k = 0; k < 12; k++) {
-        const a = (k / 12) * Math.PI * 2;
-        const m = rotateZ(translate(clone(o), 0, CLOCK_Y, side * 0.635), a);
-        g.box(at(m, 0, 0.34, 0, k % 3 ? 0.03 : 0.05, k % 3 ? 0.06 : 0.1, 0.01), rgb("#2a221c"));
-      }
-    }
-    // The winch at the front: a drum and a crank handle.
-    g.add(frustumTris(10, 1), scale(rotateZ(translate(clone(o), -0.3, 1.0, 0.7), Math.PI / 2), 0.18, 0.6, 0.18), dark, 0, [0, 0.5, 0]);
-    g.box(at(o, 0.38, 1.0, 0.7, 0.06, 0.06, 0.06), brass);
-    g.box(at(o, 0.42, 0.85, 0.7, 0.05, 0.3, 0.05), brass);
+  /** Stop drawing a static mesh and free it. */
+  protected drop(mesh: Mesh): void {
+    const i = this.meshes.indexOf(mesh);
+    if (i >= 0) this.meshes.splice(i, 1);
+    this.gl.deleteVertexArray(mesh.vao);
+    this.gl.deleteBuffer(mesh.buf);
   }
 
   // ---- effects API (called by the game) ------------------------------------------------------
-
-  muzzle(): Vec3 {
-    const w = this.game.weapon;
-    const p = apply(this.gunM, w.muzzle[0], w.muzzle[1], w.muzzle[2]);
-    return [p[0], p[1], p[2]];
-  }
 
   tracer(from: Vec3 | number[], to: Vec3 | number[], w: Weapon): void {
     if (w.tracerWidth <= 0) return;
@@ -1340,19 +1357,19 @@ export class View {
   }
 
   light(x: number, y: number, z: number, color: string, r: number, ms: number): void {
-    const now = this.game.net.now();
+    const now = this.clock();
     this.lights.push({ x, y, z, r, c: shade(rgb(color), 2.2), until: now + ms, dur: ms });
     if (this.lights.length > 24) this.lights.shift();
   }
 
-  private spark(x: number, y: number, z: number, c: Vec3, speed: number, life: number): void {
+  protected spark(x: number, y: number, z: number, c: Vec3, speed: number, life: number): void {
     this.emit({
       x, y, z, vx: (Math.random() - 0.5) * speed, vy: Math.random() * speed, vz: (Math.random() - 0.5) * speed,
       life, size: 0.06, grow: 0, c, a: 1, kind: 0, add: true, drag: 1, grav: 0,
     });
   }
 
-  private emit(p: Partial<Particle> & { x: number; y: number; z: number }): void {
+  protected emit(p: Partial<Particle> & { x: number; y: number; z: number }): void {
     if (this.particles.length >= MAX_PART) return;
     this.particles.push({
       vx: 0, vy: 0, vz: 0, age: 0, life: 1, size: 0.2, grow: 0, c: WHITE, a: 1, kind: 0, add: false, drag: 0, grav: 0,
@@ -1401,13 +1418,13 @@ export class View {
 
   decal(x: number, z: number, kind: number, size: number): void {
     const c = kind === 2 ? rgb("#1c1418") : Math.random() < 0.3 ? rgb("#5a1c28") : rgb("#1e1424");
-    this.decals.push({ x, z, size, rot: Math.random() * 6.28, c, a: kind === 2 ? 0.75 : 0.85, kind, born: this.game.net.now() });
+    this.decals.push({ x, z, size, rot: Math.random() * 6.28, c, a: kind === 2 ? 0.75 : 0.85, kind, born: this.clock() });
     if (this.decals.length > MAX_DECALS) this.decals.shift();
   }
 
   /** A glob of acid in flight from a spitter. */
   spitAcid(x0: number, z0: number, x1: number, z1: number, ms: number): void {
-    this.acid.push({ x0, z0, x1, z1, t0: this.game.net.now(), ms });
+    this.acid.push({ x0, z0, x1, z1, t0: this.clock(), ms });
   }
 
   /** A bloater's cloud, hanging over (x, z) until `until`. */
@@ -1424,12 +1441,11 @@ export class View {
     }
   }
 
-  private acid: { x0: number; z0: number; x1: number; z1: number; t0: number; ms: number }[] = [];
-  private clouds: { x: number; z: number; until: number }[] = [];
-  private gasAcc = 0;
+  /** An acid glob landed: the game plays its splat. */
+  protected onSplat(_x: number, _z: number): void {}
 
   /** Acid globs arcing through the air and splashing down; bloater clouds drifting. */
-  private drawHazards(now: number, dt: number): void {
+  protected drawHazards(now: number, dt: number): void {
     const green = rgb("#9dff4a");
     this.acid = this.acid.filter((a) => {
       const u = (now - a.t0) / a.ms;
@@ -1442,7 +1458,7 @@ export class View {
         }
         this.decals.push({ x: a.x1, z: a.z1, size: 1.6, rot: Math.random() * 6.28, c: rgb("#3e5a1c"), a: 0.7, kind: 1, born: now });
         if (this.decals.length > MAX_DECALS) this.decals.shift();
-        this.game.audio.play("splat", this.game.volumeAt(a.x1, a.z1));
+        this.onSplat(a.x1, a.z1);
         return false;
       }
       const d = Math.hypot(a.x1 - a.x0, a.z1 - a.z0);
@@ -1472,11 +1488,6 @@ export class View {
     for (const c of this.clouds) this.frameDecals.push({ x: c.x, z: c.z, size: GAS_R * 2, rot: 0, c: rgb("#7a9a3a"), a: 0.22, kind: 0, born: 0 });
   }
 
-  floater(x: number, y: number, z: number, text: string, color: string, big: boolean): void {
-    this.floaters.push({ x, y, z, text, color, t0: this.game.net.now(), big });
-    if (this.floaters.length > 60) this.floaters.shift();
-  }
-
   flame(from: Vec3 | number[], dir: number[], range: number, mine: boolean): void {
     for (let i = 0; i < (mine ? 4 : 3); i++) {
       const s = 0.18;
@@ -1496,35 +1507,6 @@ export class View {
       });
     }
     this.light(from[0] + dir[0] * 3, from[1], from[2] + dir[2] * 3, "#ff8a3d", 9, 70);
-  }
-
-  /** After you fire: a puff of smoke at the muzzle and, for guns that have them, a spent case flicked out to the right. */
-  shotFx(w: Weapon): void {
-    this.flashRot = Math.random() * Math.PI;
-    if (w.fire === Kind.Flame) return;
-    const mz = this.muzzle();
-    const o = apply(this.gunM, 0, 0, 0);
-    const fwd = apply(this.gunM, 0, 0, -1);
-    const fx = fwd[0] - o[0], fy = fwd[1] - o[1], fz = fwd[2] - o[2];
-    const fl = Math.hypot(fx, fy, fz) || 1;
-    if (w.id !== 7 || Math.random() < 0.35) {
-      this.emit({
-        x: mz[0], y: mz[1], z: mz[2], vx: (fx / fl) * 0.8, vy: 0.35, vz: (fz / fl) * 0.8,
-        life: 0.55 + Math.random() * 0.3, size: 0.03, grow: 0.28, c: rgb("#b8aeb4"), a: 0.28, drag: 2.5, grav: -0.5,
-      });
-    }
-    if (w.fire !== Kind.Hitscan || w.id === 8) return;
-    const port = apply(this.gunM, 0.04, 0.03, w.id === 2 ? -0.02 : 0.02);
-    const right = apply(this.gunM, 1, 0, 0);
-    const rx = right[0] - o[0], ry = right[1] - o[1], rz = right[2] - o[2];
-    const rl = Math.hypot(rx, ry, rz) || 1;
-    const sp = 2.2 + Math.random() * 1.2;
-    this.emit({
-      x: port[0], y: port[1], z: port[2],
-      vx: (rx / rl) * sp + (Math.random() - 0.5) * 0.6, vy: (ry / rl) * sp + 1.6 + Math.random(), vz: (rz / rl) * sp + (Math.random() - 0.5) * 0.6,
-      life: 1.1, size: w.id === 2 ? 0.022 : 0.014, grow: 0, c: rgb(w.id === 2 ? "#b0402c" : "#d9b45a"), a: 1, kind: 3, drag: 0.4, grav: 9.8,
-      rot: Math.random() * 6, spin: (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10),
-    });
   }
 
   smoke(x: number, y: number, z: number): void {
@@ -1629,126 +1611,45 @@ export class View {
   }
 
   /** Sun and light direction for the current dusk. */
-  private placeSun(): void {
+  protected placeSun(): void {
     const sunA = -0.9;
     const sunE = 0.11 - 0.07 * this.dusk;
     this.sun = norm([Math.cos(sunA) * Math.cos(sunE), Math.sin(sunE), Math.sin(sunA) * Math.cos(sunE)]);
     this.lightDir = norm([Math.cos(sunA), 0.75 - 0.3 * this.dusk, Math.sin(sunA)]);
   }
 
-  /** Advance the sky's clock and dusk: both move only while a wave is on. */
-  private updateSky(dt: number): void {
-    const w = this.game.world;
-    const wave = w.phase === Phase.Wave;
-    this.skyRate += ((wave ? 1 : 0) - this.skyRate) * Math.min(1, dt * 0.8);
-    if (this.skyRate < 1e-3 && !wave) this.skyRate = 0;
-    this.skyT = (this.skyT + dt * 1000 * this.skyRate) % 1e6;
-    let target = 0;
-    if (wave) {
-      const id = w.run * 65536 + w.wave;
-      if (id !== this.duskWave) {
-        this.duskWave = id;
-        this.duskSize = Math.max(1, w.left);
-      }
-      target = Math.max(0, Math.min(1, 1 - w.left / this.duskSize));
-    }
-    const before = this.dusk;
-    this.dusk += (target - this.dusk) * Math.min(1, dt * (target > this.dusk ? 0.4 : 0.2));
-    if (Math.abs(this.dusk - before) > 1e-4) this.placeSun();
-  }
-
-  private buffTint(now: number): { c: Vec3; k: number } {
-    const b = this.game.world.buffs;
-    // The power-up with the most time left colours the edges, pulsing as it runs out.
-    let best = -1;
-    let left = 0;
-    for (let i = 0; i < 3; i++) {
-      const l = b[i] - now;
-      if (l > left) {
-        left = l;
-        best = i;
-      }
-    }
-    if (best < 0) return { c: [0, 0, 0], k: 0 };
-    const color = POWERS[[1, 2, 4][best]].color;
-    const pulse = left < 3000 ? 0.5 + 0.5 * Math.sin(now / 90) : 1;
-    return { c: rgb(color), k: 0.35 * pulse };
-  }
-
   // ---- the frame --------------------------------------------------------------------------
 
-  draw(now: number, dt: number): void {
-    const gl = this.gl;
-    const game = this.game;
-    if (!this.fbo) return;
-    const me = game.me;
-    const aspect = this.fw / this.fh;
-
-    // Camera: yaw/pitch from the player, with shake and a tilt when down.
-    const shake = game.shake * 0.02;
-    const yaw = me.yaw + (Math.random() - 0.5) * shake;
-    const pitch = me.pitch + (Math.random() - 0.5) * shake;
-    this.eyeV = game.eye();
-    const cam = rotateX(rotateY(translate(identity(), this.eyeV[0], this.eyeV[1], this.eyeV[2]), -yaw), pitch);
-    if (!me.alive) rotateZ(cam, 0.35);
+  /** Start a frame seen from `cam` (camera to world, the eye at its translation): sets the view and clears this frame's bodies. */
+  protected begin(cam: Mat4): void {
     this.camM = cam;
+    this.eyeV = [cam[12], cam[13], cam[14]];
     const view = invert(cam) ?? identity();
-    const proj = perspective(FOV, aspect, NEAR, FAR);
-    this.vp = mul(proj, view);
-    const inv = invert(this.vp) ?? identity();
-
-    this.updateGun(now, dt);
-    this.updateEffects(now, dt);
-    this.updateSky(dt);
-
-    // Instances: zombies, survivors, the gun, the clock hands.
+    this.vp = mul(perspective(FOV, this.fw / this.fh, NEAR, FAR), view);
     this.nInst = 0;
     this.glows.length = 0;
     this.frameDecals.length = 0;
-    for (const z of game.zviews.values()) this.drawZombie(z, now);
-    for (const s of game.survivors.values()) if (game.net.peers.has(s.id)) this.drawSurvivor(s);
-    this.drawClock(now, dt);
-    this.drawCamp(now, dt);
-    this.drawSentries(now);
-    this.drawBarricades();
-    this.drawHazards(now, dt);
-    this.drawGear(now, dt);
-    this.drawPickups(now);
-    if (me.alive) this.drawGun();
-    for (const [x, z] of LANTERNS) {
-      const f = 0.8 + 0.2 * Math.sin(now * 0.013 + x) * Math.sin(now * 0.007 + z);
-      this.glows.push({ x: x + 0.52, y: 2.12, z, s: 0.9, c: rgb("#ffb46a"), a: 0.55 * f });
-    }
-    for (const g of game.grenades) this.glows.push({ x: g.x, y: g.y, z: g.z, s: 0.35, c: rgb("#ffb36b"), a: 1 });
-    for (const sh of game.shells) {
-      const left = (sh.t - now) / 1000;
-      if (left < 0.7) {
-        const y = left * 60;
-        this.beams.push({ a: [sh.x, y + 6, sh.z], b: [sh.x, y, sh.z], w: 0.12, c: rgb("#ffd27a"), age: 0, life: 0.02 });
-      }
-    }
+  }
 
-    // Lights: the camp's lanterns, fire and stations, power-ups and the transient
-    // flashes. The shader takes MAX_LIGHTS, so the ones that reach nearest the eye win.
-    const all: { x: number; y: number; z: number; r: number; c: Vec3 }[] = [];
-    for (const [x, z] of LANTERNS) {
-      const f = 0.85 + 0.15 * Math.sin(now * 0.011 + x * 3);
-      all.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
-    }
-    const fire = 0.85 + 0.15 * Math.sin(now * 0.017) * Math.sin(now * 0.0071 + 1);
-    all.push({ x: 0, y: 0.9, z: 0, r: 9, c: shade(rgb("#ff9a4a"), 1.4 * fire) });
-    const armory = STATIONS[Station.Armory];
-    const [ax, , az] = stationPoint(armory, 0, 0, 1.3);
-    all.push({ x: ax, y: 2.0, z: az, r: 6, c: shade(rgb("#ffcf8a"), 0.6 + (now - game.boughtAt < 1500 ? 0.8 : 0)) });
-    const [bx, , bz] = stationPoint(STATIONS[Station.Bench], 0.35, 0, 0.1);
-    all.push({ x: bx, y: 1.4, z: bz, r: 4, c: shade(rgb("#ffe3a0"), 0.7) });
-    if (game.canWind) {
-      const [cx, , cz] = stationPoint(STATIONS[Station.Clock], 0, 0, 1.2);
-      all.push({ x: cx, y: CLOCK_Y, z: cz, r: 6, c: shade(rgb("#ffe3a0"), 0.5 + 0.2 * Math.sin(now / 250)) });
-    }
-    for (const p of game.world.pickups) {
-      all.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
-    }
+  /** Whether the frame buffers are up (they come with the first size). */
+  protected get ready(): boolean {
+    return this.fbo !== null;
+  }
+
+  /**
+   * Draw the frame begun with `begin()`: sky, ground, static meshes, this frame's boxes, decals,
+   * particles and glows, beams, then the post pass to the screen. `fixed` are this frame's lights;
+   * the passing flashes are added to them.
+   */
+  protected render(now: number, fixed: FrameLight[], fx: PostFx): void {
+    const gl = this.gl;
+    if (!this.fbo) return;
+    const cam = this.camM;
+    const inv = invert(this.vp) ?? identity();
+
+    // Lights: the frame's own and the transient flashes. The shader takes MAX_LIGHTS, so the
+    // ones that reach nearest the eye win.
+    const all = fixed;
     for (const l of this.lights) {
       if (l.until <= now) continue;
       all.push({ x: l.x, y: l.y, z: l.z, r: l.r, c: shade(l.c, (l.until - now) / l.dur) });
@@ -1769,7 +1670,7 @@ export class View {
       gl.uniform3fv(p.u("uCam"), this.eyeV);
       gl.uniform3fv(p.u("uSun"), this.sun);
       gl.uniform3fv(p.u("uLightDir"), this.lightDir);
-      gl.uniform1f(p.u("uFog"), FOG);
+      gl.uniform1f(p.u("uFog"), this.fog);
       gl.uniform1f(p.u("uTime"), now % 1e6);
       gl.uniform1f(p.u("uDusk"), this.dusk);
       gl.uniform4fv(p.u("uL"), L);
@@ -1801,17 +1702,15 @@ export class View {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
     common(this.lit);
-    gl.bindVertexArray(this.staticVao);
     gl.vertexAttrib4f(2, 1, 0, 0, 0);
     gl.vertexAttrib4f(3, 0, 1, 0, 0);
     gl.vertexAttrib4f(4, 0, 0, 1, 0);
     gl.vertexAttrib4f(5, 0, 0, 0, 1);
     gl.vertexAttrib4f(6, 1, 1, 1, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, this.staticCount);
-    for (const b of this.baseMeshes) {
-      if (!b.built()) continue;
-      gl.bindVertexArray(b.vao);
-      gl.drawArrays(gl.TRIANGLES, 0, b.count);
+    for (const m of this.meshes) {
+      if (!m.shown()) continue;
+      gl.bindVertexArray(m.vao);
+      gl.drawArrays(gl.TRIANGLES, 0, m.count);
     }
 
     if (this.nInst) {
@@ -1904,21 +1803,18 @@ export class View {
     gl.bindTexture(gl.TEXTURE_2D, this.colorTex);
     gl.uniform1i(this.post.u("uColor"), 0);
     gl.uniform1f(this.post.u("uTime"), now % 1e6);
-    gl.uniform1f(this.post.u("uHurt"), game.hurt);
-    gl.uniform1f(this.post.u("uLow"), me.alive ? Math.max(0, 1 - me.hp / (game.maxHp * 0.35)) : 0);
-    gl.uniform1f(this.post.u("uDead"), me.alive ? 0 : 1);
+    gl.uniform1f(this.post.u("uHurt"), fx.hurt);
+    gl.uniform1f(this.post.u("uLow"), fx.low);
+    gl.uniform1f(this.post.u("uDead"), fx.dead);
     gl.uniform1f(this.post.u("uFlash"), this.flash);
-    const tint = this.buffTint(now);
-    gl.uniform3fv(this.post.u("uTint"), tint.c);
-    gl.uniform1f(this.post.u("uTintK"), tint.k);
+    gl.uniform3fv(this.post.u("uTint"), fx.tint);
+    gl.uniform1f(this.post.u("uTintK"), fx.tintK);
     gl.bindVertexArray(this.emptyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.activeTexture(gl.TEXTURE0);
-
-    this.drawOverlay(now);
   }
 
-  private updateEffects(now: number, dt: number): void {
+  protected updateEffects(now: number, dt: number): void {
     const ps = this.particles;
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i];
@@ -1956,12 +1852,11 @@ export class View {
     }
     this.lights = this.lights.filter((l) => l.until > now);
     this.flash = Math.max(0, this.flash - dt * 1.2);
-    this.floaters = this.floaters.filter((f) => now - f.t0 < 1100);
   }
 
   // ---- bodies ---------------------------------------------------------------------------------
 
-  private push(m: Mat4, c: Vec3, e = 0): void {
+  push(m: Mat4, c: Vec3, e = 0): void {
     if (this.nInst >= MAX_INST) return;
     const o = this.nInst++ * INST_FLOATS;
     this.inst.set(m, o);
@@ -1971,7 +1866,7 @@ export class View {
     this.inst[o + 19] = e;
   }
 
-  private colorsOf(z: ZView): ZPalette {
+  protected colorsOf(z: ZView): ZPalette {
     const key = z.id * 16 + z.kind;
     let c = this.zcol.get(key);
     if (!c || this.zcol.size > 600) {
@@ -1986,7 +1881,7 @@ export class View {
     return c;
   }
 
-  private drawZombie(z: ZView, now: number): void {
+  drawZombie(z: ZView, now: number, rise: number): void {
     const def = ZOMBIES[z.kind];
     if (!def) return;
     const dx = z.x - this.eyeV[0];
@@ -2011,7 +1906,7 @@ export class View {
       if (dark) o = mixc(o, INK, dark);
       return o;
     };
-    const root = rotateY(translate(identity(), z.x, this.game.riseOffset(z) - sink, z.z), -z.yaw);
+    const root = rotateY(translate(identity(), z.x, rise - sink, z.z), -z.yaw);
     if (fall) rotateX(root, fall * fall * (z.kind === ZKind.Crawler ? 0.3 : 1.5));
     const sw = Math.sin(z.phase);
     const k = z.kind;
@@ -2081,7 +1976,7 @@ export class View {
   }
 
   /** What sets each special kind apart: a spitter's acid sack, a bloater's belly, plates and helmets. */
-  private dressZombie(z: ZView, k: number, s: number, wide: number, tm: Mat4, hm: Mat4, tint: (c: Vec3) => Vec3, now: number): void {
+  protected dressZombie(z: ZView, k: number, s: number, wide: number, tm: Mat4, hm: Mat4, tint: (c: Vec3) => Vec3, now: number): void {
     if (k === ZKind.Spitter) {
       const swell = 1 + 0.25 * z.attack + 0.06 * Math.sin(now / 200 + z.id);
       this.push(at(hm, 0, -0.03 * s, -0.11 * s, 0.24 * s * swell, 0.17 * s * swell, 0.17 * s * swell), tint(rgb("#8fd14a")), 0.35);
@@ -2110,7 +2005,7 @@ export class View {
     }
   }
 
-  private drawSurvivor(r: Survivor): void {
+  drawSurvivor(r: Survivor): void {
     const alive = (r.flags & PFlag.Alive) !== 0;
     const coat = rgb(r.color);
     const root = rotateY(translate(identity(), r.x, r.y, r.z), -r.yaw);
@@ -2142,19 +2037,14 @@ export class View {
     this.frameDecals.push({ x: r.x, z: r.z, size: 0.75, rot: 0, c: INK, a: 0.35, kind: 0, born: 0 });
   }
 
-  /** The hands of the wave clock: they spin once someone winds it, and it glows while it waits. */
-  private drawClock(now: number, dt: number): void {
-    const w = this.game.world;
-    const st = STATIONS[Station.Clock];
-    const counting = w.phase === Phase.Break && w.phaseEnd > 0;
-    this.clockHand += dt * (counting ? 14 : 0.25);
-    const o = rotateY(translate(identity(), st.x, 0, st.z), st.rot);
+  /** The wave clock's hands on both faces, in the tower's frame `o`. `hand` is the minute hand's turn. */
+  drawClockHands(o: Mat4, hand: number): void {
     const ink = rgb("#2a221c");
     for (const side of [1, -1]) {
       // Seen from its own side, each face runs clockwise.
       const hands: [number, number, number, number][] = [
-        [this.clockHand / 12, 0.22, 0.05, 0.645],
-        [this.clockHand, 0.33, 0.03, 0.655],
+        [hand / 12, 0.22, 0.05, 0.645],
+        [hand, 0.33, 0.03, 0.655],
       ];
       for (const [a, len, wid, z] of hands) {
         const m = rotateZ(translate(clone(o), 0, CLOCK_Y, side * z), -side * a);
@@ -2162,14 +2052,10 @@ export class View {
       }
       this.push(at(o, 0, CLOCK_Y, side * 0.665, 0.06, 0.06, 0.02), rgb("#c9a45c"));
     }
-    if (this.game.canWind) {
-      const [x, , z] = stationPoint(st, 0, 0, 0.8);
-      this.glows.push({ x, y: CLOCK_Y, z, s: 1.3, c: rgb("#ffe3a0"), a: 0.16 + 0.08 * Math.sin(now / 250) });
-    }
   }
 
-  /** The camp fire's flames, the radio's blinking light and the glow under the station you are at. */
-  private drawCamp(now: number, dt: number): void {
+  /** The camp fire's flames over the pit at the origin. */
+  drawFire(now: number, dt: number): void {
     const f = 0.8 + 0.2 * Math.sin(now * 0.021) * Math.sin(now * 0.009 + 2);
     this.glows.push({ x: 0, y: 0.45, z: 0, s: 1.5 * f, c: rgb("#ff8a3d"), a: 0.8 });
     this.glows.push({ x: 0, y: 0.75, z: 0, s: 0.8 * f, c: rgb("#ffd27a"), a: 0.7 });
@@ -2185,12 +2071,353 @@ export class View {
       });
       if (Math.random() < 0.08) this.spark(0, 0.5, 0, rgb("#ffd27a"), 1.6, 1.4);
     }
-    // The radio's light blinks while a mortar strike can be called in.
-    const blink = Math.floor(now / 600) % 2 === 0;
-    if (blink) {
-      const [x, , z] = stationPoint(STATIONS[Station.Supply], 0.72, 0, 0.95);
-      this.glows.push({ x, y: 1.92, z, s: 0.18, c: rgb("#ff5a4a"), a: 0.9 });
+  }
+
+  /** The supply tent's field radio blinks while a mortar strike can be called in. `o` is the tent's frame. */
+  drawRadioLight(o: Mat4, now: number): void {
+    if (Math.floor(now / 600) % 2 !== 0) return;
+    const [x, y, z] = apply(o, 0.72, 1.92, 0.95);
+    this.glows.push({ x, y, z, s: 0.18, c: rgb("#ff5a4a"), a: 0.9 });
+  }
+
+  /** A witch's totem or an engineer's machine. `aim` turns a turret's head. */
+  drawGearPiece(g: { kind: number; x: number; z: number; left: number }, now: number, dt: number, aim: number): void {
+    const def = GEAR[g.kind];
+    if (!def) return;
+    const c = rgb(def.color);
+    const fade = Math.min(1, g.left / 3);
+    const o = translate(identity(), g.x, 0, g.z);
+    if (g.kind <= Gear.War) {
+      // A carved pole with a glowing head and a ring on the ground showing its reach.
+      this.push(at(o, 0, 0.7, 0, 0.16, 1.4, 0.16), rgb("#4a3a30"));
+      this.push(at(rotateY(clone(o), now / 900), 0, 1.25, 0, 0.32, 0.08, 0.32), shade(c, 0.6));
+      this.push(at(rotateY(clone(o), now / 600), 0, 1.55, 0, 0.22, 0.22, 0.22), c, 0.9);
+      this.glows.push({ x: g.x, y: 1.55, z: g.z, s: 0.7 + 0.15 * Math.sin(now / 200), c, a: 0.8 * fade });
+      this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.12 * fade, kind: 0, born: 0 });
+    } else if (g.kind === Gear.Turret) {
+      const metal = rgb("#3d4a52");
+      for (let k = 0; k < 3; k++) {
+        const leg = rotateX(rotateY(clone(o), (k * Math.PI * 2) / 3), -0.35);
+        this.push(at(leg, 0, 0.45, 0, 0.06, 0.95, 0.06), rgb("#2a2420"));
+      }
+      const head = rotateY(translate(clone(o), 0, 1.0, 0), -aim);
+      this.push(at(head, 0, 0, 0, 0.34, 0.24, 0.46), metal);
+      this.push(at(head, 0, 0.02, -0.42, 0.07, 0.07, 0.5), rgb("#1f2427"));
+      this.push(at(head, 0, 0.16, 0.05, 0.36, 0.05, 0.3), c);
+    } else if (g.kind === Gear.Flame) {
+      this.push(at(o, 0, 0.06, 0, 1.1, 0.12, 1.1), rgb("#3a3230"));
+      for (let k = 0; k < 4; k++) {
+        const a = (k / 4) * Math.PI * 2 + 0.4;
+        this.push(at(o, Math.cos(a) * 0.4, 0.2, Math.sin(a) * 0.4, 0.1, 0.18, 0.1), rgb("#5a4a40"));
+      }
+      this.glows.push({ x: g.x, y: 0.4, z: g.z, s: 1.4, c, a: 0.5 * fade });
+      this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.16 * fade, kind: 0, born: 0 });
+      if (Math.random() < dt * 40) {
+        const a = Math.random() * Math.PI * 2;
+        const r = Math.random() * def.r;
+        this.emit({
+          x: g.x + Math.cos(a) * r, y: 0.1, z: g.z + Math.sin(a) * r, vx: 0, vy: 1.6 + Math.random(), vz: 0, life: 0.4 + Math.random() * 0.3,
+          size: 0.25 + Math.random() * 0.2, grow: -0.3, c: rgb(Math.random() < 0.5 ? "#ff8a3d" : "#ffc27a"), a: 0.9, kind: 0, add: true, drag: 0.5, grav: -0.5,
+        });
+      }
+    } else if (g.kind === Gear.Tesla) {
+      this.push(at(o, 0, 0.15, 0, 0.6, 0.3, 0.6), rgb("#3a3d45"));
+      this.push(at(o, 0, 1.0, 0, 0.16, 1.6, 0.16), rgb("#6a5a40"));
+      for (let k = 0; k < 4; k++) this.push(at(o, 0, 0.5 + k * 0.35, 0, 0.34, 0.06, 0.34), rgb("#c9a45c"));
+      this.push(at(o, 0, 2.05, 0, 0.3, 0.3, 0.3), c, 1);
+      this.glows.push({ x: g.x, y: 2.05, z: g.z, s: 0.8 + 0.3 * Math.random(), c, a: 0.9 * fade });
     }
+  }
+
+  /** One barricade across a gap or gate, `hp` 0..1: planks fall away as it is battered, splinters when broken. */
+  drawBarricade(g: Gate, hp: number): void {
+    const wood = [rgb("#8a6a48"), rgb("#6e5034"), rgb("#7d5b3b")];
+    const m = rotateY(translate(identity(), g.x, 0, g.z), Math.atan2(-g.tz, g.tx));
+    const len = g.half * 2 + 0.3;
+    // Two posts that stay, then up to six planks.
+    for (const sd of [-1, 1]) this.push(at(m, sd * g.half, 0.75, 0, 0.16, 1.5, 0.16), rgb("#4e3826"));
+    const n = hp <= 0 ? 0 : Math.ceil(hp * 6);
+    for (let k = 0; k < 6; k++) {
+      const tilt = Math.sin(g.id * 7.1 + k * 3.3) * 0.08;
+      if (k < n) {
+        if (k < 4) this.push(at(rotateZ(translate(clone(m), 0, 0.3 + k * 0.33, 0.04), tilt), 0, 0, 0, len, 0.22, 0.07), wood[(k + g.id) % 3]);
+        else this.push(at(rotateZ(translate(clone(m), 0, 0.75, -0.06), k === 4 ? 0.42 : -0.42), 0, 0, 0, len * 0.95, 0.2, 0.07), wood[(k + g.id + 1) % 3]);
+      } else if (k < 4) {
+        // Splintered stubs where a plank was.
+        for (const sd of [-1, 1]) this.push(at(rotateZ(translate(clone(m), sd * (g.half - 0.25), 0.3 + k * 0.33, 0.04), sd * 0.5 + tilt), 0, 0, 0, 0.4, 0.16, 0.06), wood[k % 3]);
+      }
+    }
+  }
+
+  /** A sentry turret at (x, z), aimed at `aim`, last fired at `fired`. */
+  drawSentry(x: number, z: number, aim: number, fired: number, now: number): void {
+    const metal = rgb("#3d4a52");
+    const brass = rgb("#c9a45c");
+    const base = translate(identity(), x, 0, z);
+    for (let k = 0; k < 3; k++) {
+      const leg = rotateX(rotateY(clone(base), (k / 3) * Math.PI * 2), 0.45);
+      this.push(at(leg, 0, 0.45, 0, 0.07, 1.0, 0.07), rgb("#2a2420"));
+    }
+    const since = now - fired;
+    const recoil = since < 120 ? (1 - since / 120) * 0.08 : 0;
+    const head = rotateY(translate(clone(base), 0, 1.3, 0), -aim);
+    this.push(at(head, 0, 0, 0, 0.42, 0.3, 0.52), metal);
+    this.push(at(head, 0, 0.17, 0, 0.44, 0.05, 0.54), brass);
+    this.push(at(head, 0, 0.02, -0.5 + recoil, 0.08, 0.08, 0.6), rgb("#1f2427"));
+    // A glowing eye; brighter while it is shooting.
+    const hot = since < 400 ? 1 : 0.4;
+    this.push(at(head, 0.12, 0.05, -0.27, 0.08, 0.06, 0.02), rgb("#ff7a5a"), hot);
+    if (since < 60) {
+      const mz = apply(head, 0, 0.02, -0.85);
+      this.glows.push({ x: mz[0], y: mz[1], z: mz[2], s: 0.35, c: rgb("#ffd27a"), a: 1 });
+    }
+    this.frameDecals.push({ x, z, size: 0.9, rot: 0, c: INK, a: 0.3, kind: 0, born: 0 });
+  }
+
+  /** A power-up waiting on the field: a spinning token under a pillar of light. */
+  drawPickup(p: { kind: number; x: number; z: number; id: number }, now: number): void {
+    const def = POWERS[p.kind];
+    if (!def) return;
+    const c = rgb(def.color);
+    const y = 1.0 + Math.sin(now / 300 + p.id) * 0.15;
+    const m = rotateY(translate(identity(), p.x, y, p.z), now / 400 + p.id);
+    rotateZ(m, 0.6);
+    this.push(at(m, 0, 0, 0, 0.42, 0.42, 0.42), c, 0.9);
+    this.push(at(m, 0, 0, 0, 0.5, 0.12, 0.12), shade(c, 0.6), 0.4);
+    this.glows.push({ x: p.x, y, z: p.z, s: 1.1, c, a: 0.55 + 0.2 * Math.sin(now / 120) });
+    this.beams.push({ a: [p.x, 0, p.z], b: [p.x, 14, p.z], w: 0.18, c, age: 0, life: 0.02 });
+    this.frameDecals.push({ x: p.x, z: p.z, size: 1.1, rot: 0, c: shade(c, 0.4), a: 0.4, kind: 0, born: 0 });
+  }
+
+  /** A weapon's model in the frame `m` (gun space). Spinning parts turn by `spin` round the barrel axis. */
+  drawWeapon(m: Mat4, w: Weapon, spin: number): void {
+    // Spinning parts turn round the barrel axis, which runs through the muzzle.
+    const axis = w.muzzle[1];
+    const spun = rotateZ(translate(clone(m), 0, axis, 0), spin);
+    for (const p of w.model) {
+      if (p.spin) this.push(at(spun, p.p[0], p.p[1] - axis, p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
+      else this.push(at(m, p.p[0], p.p[1], p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
+    }
+  }
+
+  /** The flash at a weapon's muzzle, `f` 1..0 as it fades: a six-pointed star of fire and a tongue thrown forward, turned by `rot`. */
+  drawMuzzleFlash(m: Mat4, w: Weapon, f: number, rot: number): void {
+    const p = apply(m, w.muzzle[0], w.muzzle[1], w.muzzle[2]);
+    const big = w.id === 2 || w.id === 5 || w.id === 8 ? 1.6 : 1;
+    this.glows.push({ x: p[0], y: p[1], z: p[2], s: 0.16 * big * (0.6 + f), c: rgb(w.tracer), a: f });
+    const hot = mixc(rgb(w.tracer), WHITE, 0.45);
+    const star = rotateZ(translate(clone(m), w.muzzle[0], w.muzzle[1], w.muzzle[2] - 0.02 * big), rot);
+    for (let k = 0; k < 3; k++) this.push(at(rotateZ(clone(star), (k * Math.PI) / 3), 0, 0, 0, 0.014 * big, 0.17 * big * f, 0.006), hot, 1);
+    this.push(at(star, 0, 0, -0.06 * big * f, 0.035 * big * f, 0.035 * big * f, 0.13 * big * f), hot, 1);
+    if (f > 0.85) this.light(p[0], p[1], p[2], w.tracer, 7, 50);
+  }
+}
+
+/** The game's view: the stage seen through a player's eyes, with the HUD marks on top. */
+export class View extends Stage {
+  private floaters: Floater[] = [];
+  private gunM: Mat4 = identity();
+  private sway = { x: 0, y: 0, yaw: 0, pitch: 0 };
+  private swap = 0;
+  private barrelRot = 0;
+  private flashRot = 0;
+  private barrelRate = 0;
+  private clockHand = 0;
+  /** Eases the sky's clock between still (0) and running (1), so it never jumps. */
+  private skyRate = 0;
+  private duskWave = -1;
+  private duskSize = 1;
+
+  constructor(
+    private game: Game,
+    root: HTMLElement,
+  ) {
+    super(root, () => game.net.now());
+    // Static scenery, merged into one mesh, then the base's pieces, each drawn once the team has built it.
+    this.upload(buildScenery());
+    this.upload(buildPalisade(), () => BASE.palisade);
+    this.upload(buildSteps(), () => BASE.steps);
+    this.upload(buildNest(), () => BASE.nest);
+  }
+
+  protected override onSplat(x: number, z: number): void {
+    this.game.audio.play("splat", this.game.volumeAt(x, z));
+  }
+
+  muzzle(): Vec3 {
+    const w = this.game.weapon;
+    const p = apply(this.gunM, w.muzzle[0], w.muzzle[1], w.muzzle[2]);
+    return [p[0], p[1], p[2]];
+  }
+
+  floater(x: number, y: number, z: number, text: string, color: string, big: boolean): void {
+    this.floaters.push({ x, y, z, text, color, t0: this.game.net.now(), big });
+    if (this.floaters.length > 60) this.floaters.shift();
+  }
+
+  /** After you fire: a puff of smoke at the muzzle and, for guns that have them, a spent case flicked out to the right. */
+  shotFx(w: Weapon): void {
+    this.flashRot = Math.random() * Math.PI;
+    if (w.fire === Kind.Flame) return;
+    const mz = this.muzzle();
+    const o = apply(this.gunM, 0, 0, 0);
+    const fwd = apply(this.gunM, 0, 0, -1);
+    const fx = fwd[0] - o[0], fy = fwd[1] - o[1], fz = fwd[2] - o[2];
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    if (w.id !== 7 || Math.random() < 0.35) {
+      this.emit({
+        x: mz[0], y: mz[1], z: mz[2], vx: (fx / fl) * 0.8, vy: 0.35, vz: (fz / fl) * 0.8,
+        life: 0.55 + Math.random() * 0.3, size: 0.03, grow: 0.28, c: rgb("#b8aeb4"), a: 0.28, drag: 2.5, grav: -0.5,
+      });
+    }
+    if (w.fire !== Kind.Hitscan || w.id === 8) return;
+    const port = apply(this.gunM, 0.04, 0.03, w.id === 2 ? -0.02 : 0.02);
+    const right = apply(this.gunM, 1, 0, 0);
+    const rx = right[0] - o[0], ry = right[1] - o[1], rz = right[2] - o[2];
+    const rl = Math.hypot(rx, ry, rz) || 1;
+    const sp = 2.2 + Math.random() * 1.2;
+    this.emit({
+      x: port[0], y: port[1], z: port[2],
+      vx: (rx / rl) * sp + (Math.random() - 0.5) * 0.6, vy: (ry / rl) * sp + 1.6 + Math.random(), vz: (rz / rl) * sp + (Math.random() - 0.5) * 0.6,
+      life: 1.1, size: w.id === 2 ? 0.022 : 0.014, grow: 0, c: rgb(w.id === 2 ? "#b0402c" : "#d9b45a"), a: 1, kind: 3, drag: 0.4, grav: 9.8,
+      rot: Math.random() * 6, spin: (Math.random() < 0.5 ? -1 : 1) * (14 + Math.random() * 10),
+    });
+  }
+
+  /** Advance the sky's clock and dusk: both move only while a wave is on. */
+  private updateSky(dt: number): void {
+    const w = this.game.world;
+    const wave = w.phase === Phase.Wave;
+    this.skyRate += ((wave ? 1 : 0) - this.skyRate) * Math.min(1, dt * 0.8);
+    if (this.skyRate < 1e-3 && !wave) this.skyRate = 0;
+    this.skyT = (this.skyT + dt * 1000 * this.skyRate) % 1e6;
+    let target = 0;
+    if (wave) {
+      const id = w.run * 65536 + w.wave;
+      if (id !== this.duskWave) {
+        this.duskWave = id;
+        this.duskSize = Math.max(1, w.left);
+      }
+      target = Math.max(0, Math.min(1, 1 - w.left / this.duskSize));
+    }
+    const before = this.dusk;
+    this.dusk += (target - this.dusk) * Math.min(1, dt * (target > this.dusk ? 0.4 : 0.2));
+    if (Math.abs(this.dusk - before) > 1e-4) this.placeSun();
+  }
+
+  private buffTint(now: number): { c: Vec3; k: number } {
+    const b = this.game.world.buffs;
+    // The power-up with the most time left colours the edges, pulsing as it runs out.
+    let best = -1;
+    let left = 0;
+    for (let i = 0; i < 3; i++) {
+      const l = b[i] - now;
+      if (l > left) {
+        left = l;
+        best = i;
+      }
+    }
+    if (best < 0) return { c: [0, 0, 0], k: 0 };
+    const color = POWERS[[1, 2, 4][best]].color;
+    const pulse = left < 3000 ? 0.5 + 0.5 * Math.sin(now / 90) : 1;
+    return { c: rgb(color), k: 0.35 * pulse };
+  }
+
+  // ---- the frame --------------------------------------------------------------------------
+
+  draw(now: number, dt: number): void {
+    const game = this.game;
+    if (!this.ready) return;
+    const me = game.me;
+
+    // Camera: yaw/pitch from the player, with shake and a tilt when down.
+    const shake = game.shake * 0.02;
+    const yaw = me.yaw + (Math.random() - 0.5) * shake;
+    const pitch = me.pitch + (Math.random() - 0.5) * shake;
+    const eye = game.eye();
+    const cam = rotateX(rotateY(translate(identity(), eye[0], eye[1], eye[2]), -yaw), pitch);
+    if (!me.alive) rotateZ(cam, 0.35);
+    this.begin(cam);
+
+    this.updateGun(now, dt);
+    this.updateEffects(now, dt);
+    this.floaters = this.floaters.filter((f) => now - f.t0 < 1100);
+    this.updateSky(dt);
+
+    // Instances: zombies, survivors, the gun, the clock hands.
+    for (const z of game.zviews.values()) this.drawZombie(z, now, game.riseOffset(z));
+    for (const s of game.survivors.values()) if (game.net.peers.has(s.id)) this.drawSurvivor(s);
+    this.drawClock(now, dt);
+    this.drawCamp(now, dt);
+    this.drawSentries(now);
+    this.drawBarricades();
+    this.drawHazards(now, dt);
+    this.drawGear(now, dt);
+    this.drawPickups(now);
+    if (me.alive) this.drawGun();
+    for (const [x, z] of LANTERNS) {
+      const f = 0.8 + 0.2 * Math.sin(now * 0.013 + x) * Math.sin(now * 0.007 + z);
+      this.glows.push({ x: x + 0.52, y: 2.12, z, s: 0.9, c: rgb("#ffb46a"), a: 0.55 * f });
+    }
+    for (const g of game.grenades) this.glows.push({ x: g.x, y: g.y, z: g.z, s: 0.35, c: rgb("#ffb36b"), a: 1 });
+    for (const sh of game.shells) {
+      const left = (sh.t - now) / 1000;
+      if (left < 0.7) {
+        const y = left * 60;
+        this.beams.push({ a: [sh.x, y + 6, sh.z], b: [sh.x, y, sh.z], w: 0.12, c: rgb("#ffd27a"), age: 0, life: 0.02 });
+      }
+    }
+
+    // Lights: the camp's lanterns, fire and stations, and power-ups. The flashes are added by render().
+    const all: FrameLight[] = [];
+    for (const [x, z] of LANTERNS) {
+      const f = 0.85 + 0.15 * Math.sin(now * 0.011 + x * 3);
+      all.push({ x: x + 0.52, y: 2.1, z, r: 11, c: shade(rgb("#ffb46a"), 1.1 * f) });
+    }
+    const fire = 0.85 + 0.15 * Math.sin(now * 0.017) * Math.sin(now * 0.0071 + 1);
+    all.push({ x: 0, y: 0.9, z: 0, r: 9, c: shade(rgb("#ff9a4a"), 1.4 * fire) });
+    const armory = STATIONS[Station.Armory];
+    const [ax, , az] = stationPoint(armory, 0, 0, 1.3);
+    all.push({ x: ax, y: 2.0, z: az, r: 6, c: shade(rgb("#ffcf8a"), 0.6 + (now - game.boughtAt < 1500 ? 0.8 : 0)) });
+    const [bx, , bz] = stationPoint(STATIONS[Station.Bench], 0.35, 0, 0.1);
+    all.push({ x: bx, y: 1.4, z: bz, r: 4, c: shade(rgb("#ffe3a0"), 0.7) });
+    if (game.canWind) {
+      const [cx, , cz] = stationPoint(STATIONS[Station.Clock], 0, 0, 1.2);
+      all.push({ x: cx, y: CLOCK_Y, z: cz, r: 6, c: shade(rgb("#ffe3a0"), 0.5 + 0.2 * Math.sin(now / 250)) });
+    }
+    for (const p of game.world.pickups) {
+      all.push({ x: p.x, y: 1.4, z: p.z, r: 7, c: shade(rgb(POWERS[p.kind]?.color ?? "#ffffff"), 1.3 + 0.4 * Math.sin(now / 150)) });
+    }
+
+    const tint = this.buffTint(now);
+    this.render(now, all, {
+      hurt: game.hurt,
+      low: me.alive ? Math.max(0, 1 - me.hp / (game.maxHp * 0.35)) : 0,
+      dead: me.alive ? 0 : 1,
+      tint: tint.c,
+      tintK: tint.k,
+    });
+    this.drawOverlay(now);
+  }
+
+  /** The hands of the wave clock: they spin once someone winds it, and it glows while it waits. */
+  private drawClock(now: number, dt: number): void {
+    const w = this.game.world;
+    const st = STATIONS[Station.Clock];
+    const counting = w.phase === Phase.Break && w.phaseEnd > 0;
+    this.clockHand += dt * (counting ? 14 : 0.25);
+    this.drawClockHands(rotateY(translate(identity(), st.x, 0, st.z), st.rot), this.clockHand);
+    if (this.game.canWind) {
+      const [x, , z] = stationPoint(st, 0, 0, 0.8);
+      this.glows.push({ x, y: CLOCK_Y, z, s: 1.3, c: rgb("#ffe3a0"), a: 0.16 + 0.08 * Math.sin(now / 250) });
+    }
+  }
+
+  /** The camp fire's flames, the radio's blinking light and the glow under the station you are at. */
+  private drawCamp(now: number, dt: number): void {
+    this.drawFire(now, dt);
+    const sup = STATIONS[Station.Supply];
+    this.drawRadioLight(rotateY(translate(identity(), sup.x, 0, sup.z), sup.rot), now);
     // The station you can use glows on the ground under it.
     const st = this.game.focusStation;
     if (st) {
@@ -2201,125 +2428,28 @@ export class View {
 
   /** Witches' totems and engineers' machines. */
   private drawGear(now: number, dt: number): void {
-    for (const g of this.game.world.gear) {
-      const def = GEAR[g.kind];
-      if (!def) continue;
-      const c = rgb(def.color);
-      const fade = Math.min(1, g.left / 3);
-      const o = translate(identity(), g.x, 0, g.z);
-      if (g.kind <= Gear.War) {
-        // A carved pole with a glowing head and a ring on the ground showing its reach.
-        this.push(at(o, 0, 0.7, 0, 0.16, 1.4, 0.16), rgb("#4a3a30"));
-        this.push(at(rotateY(clone(o), now / 900), 0, 1.25, 0, 0.32, 0.08, 0.32), shade(c, 0.6));
-        this.push(at(rotateY(clone(o), now / 600), 0, 1.55, 0, 0.22, 0.22, 0.22), c, 0.9);
-        this.glows.push({ x: g.x, y: 1.55, z: g.z, s: 0.7 + 0.15 * Math.sin(now / 200), c, a: 0.8 * fade });
-        this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.12 * fade, kind: 0, born: 0 });
-      } else if (g.kind === Gear.Turret) {
-        const metal = rgb("#3d4a52");
-        for (let k = 0; k < 3; k++) {
-          const leg = rotateX(rotateY(clone(o), (k * Math.PI * 2) / 3), -0.35);
-          this.push(at(leg, 0, 0.45, 0, 0.06, 0.95, 0.06), rgb("#2a2420"));
-        }
-        const head = rotateY(translate(clone(o), 0, 1.0, 0), -(this.game.turretAim.get(g.id) ?? 0));
-        this.push(at(head, 0, 0, 0, 0.34, 0.24, 0.46), metal);
-        this.push(at(head, 0, 0.02, -0.42, 0.07, 0.07, 0.5), rgb("#1f2427"));
-        this.push(at(head, 0, 0.16, 0.05, 0.36, 0.05, 0.3), c);
-      } else if (g.kind === Gear.Flame) {
-        this.push(at(o, 0, 0.06, 0, 1.1, 0.12, 1.1), rgb("#3a3230"));
-        for (let k = 0; k < 4; k++) {
-          const a = (k / 4) * Math.PI * 2 + 0.4;
-          this.push(at(o, Math.cos(a) * 0.4, 0.2, Math.sin(a) * 0.4, 0.1, 0.18, 0.1), rgb("#5a4a40"));
-        }
-        this.glows.push({ x: g.x, y: 0.4, z: g.z, s: 1.4, c, a: 0.5 * fade });
-        this.frameDecals.push({ x: g.x, z: g.z, size: def.r * 2, rot: 0, c, a: 0.16 * fade, kind: 0, born: 0 });
-        if (Math.random() < dt * 40) {
-          const a = Math.random() * Math.PI * 2;
-          const r = Math.random() * def.r;
-          this.emit({
-            x: g.x + Math.cos(a) * r, y: 0.1, z: g.z + Math.sin(a) * r, vx: 0, vy: 1.6 + Math.random(), vz: 0, life: 0.4 + Math.random() * 0.3,
-            size: 0.25 + Math.random() * 0.2, grow: -0.3, c: rgb(Math.random() < 0.5 ? "#ff8a3d" : "#ffc27a"), a: 0.9, kind: 0, add: true, drag: 0.5, grav: -0.5,
-          });
-        }
-      } else if (g.kind === Gear.Tesla) {
-        this.push(at(o, 0, 0.15, 0, 0.6, 0.3, 0.6), rgb("#3a3d45"));
-        this.push(at(o, 0, 1.0, 0, 0.16, 1.6, 0.16), rgb("#6a5a40"));
-        for (let k = 0; k < 4; k++) this.push(at(o, 0, 0.5 + k * 0.35, 0, 0.34, 0.06, 0.34), rgb("#c9a45c"));
-        this.push(at(o, 0, 2.05, 0, 0.3, 0.3, 0.3), c, 1);
-        this.glows.push({ x: g.x, y: 2.05, z: g.z, s: 0.8 + 0.3 * Math.random(), c, a: 0.9 * fade });
-      }
-    }
+    for (const g of this.game.world.gear) this.drawGearPiece(g, now, dt, this.game.turretAim.get(g.id) ?? 0);
   }
 
-  /** Barricades in the gaps and gates: planks fall away as they are battered, splinters when broken. */
+  /** Barricades in the gaps and gates that are built. */
   private drawBarricades(): void {
     const w = this.game.world;
-    const wood = [rgb("#8a6a48"), rgb("#6e5034"), rgb("#7d5b3b")];
-    for (const g of GATES) {
-      if (!gateBuilt(g, w.upgrades)) continue;
-      const hp = w.gates[g.id] ?? 1;
-      const m = rotateY(translate(identity(), g.x, 0, g.z), Math.atan2(-g.tz, g.tx));
-      const len = g.half * 2 + 0.3;
-      // Two posts that stay, then up to six planks.
-      for (const sd of [-1, 1]) this.push(at(m, sd * g.half, 0.75, 0, 0.16, 1.5, 0.16), rgb("#4e3826"));
-      const n = hp <= 0 ? 0 : Math.ceil(hp * 6);
-      for (let k = 0; k < 6; k++) {
-        const tilt = Math.sin(g.id * 7.1 + k * 3.3) * 0.08;
-        if (k < n) {
-          if (k < 4) this.push(at(rotateZ(translate(clone(m), 0, 0.3 + k * 0.33, 0.04), tilt), 0, 0, 0, len, 0.22, 0.07), wood[(k + g.id) % 3]);
-          else this.push(at(rotateZ(translate(clone(m), 0, 0.75, -0.06), k === 4 ? 0.42 : -0.42), 0, 0, 0, len * 0.95, 0.2, 0.07), wood[(k + g.id + 1) % 3]);
-        } else if (k < 4) {
-          // Splintered stubs where a plank was.
-          for (const sd of [-1, 1]) this.push(at(rotateZ(translate(clone(m), sd * (g.half - 0.25), 0.3 + k * 0.33, 0.04), sd * 0.5 + tilt), 0, 0, 0, 0.4, 0.16, 0.06), wood[k % 3]);
-        }
-      }
-    }
+    for (const g of GATES) if (gateBuilt(g, w.upgrades)) this.drawBarricade(g, w.gates[g.id] ?? 1);
   }
 
   /** The team's sentry turrets around the camp. */
   private drawSentries(now: number): void {
     const n = Math.min(6, this.game.world.upgrades[Up.Sentry] ?? 0);
-    const metal = rgb("#3d4a52");
-    const brass = rgb("#c9a45c");
     for (let i = 0; i < n; i++) {
       const [x, z] = sentryPos(i);
       const v = this.game.sentries[i];
-      const base = translate(identity(), x, 0, z);
-      for (let k = 0; k < 3; k++) {
-        const leg = rotateX(rotateY(clone(base), (k / 3) * Math.PI * 2), 0.45);
-        this.push(at(leg, 0, 0.45, 0, 0.07, 1.0, 0.07), rgb("#2a2420"));
-      }
-      const fired = now - v.fired;
-      const recoil = fired < 120 ? (1 - fired / 120) * 0.08 : 0;
-      const head = rotateY(translate(clone(base), 0, 1.3, 0), -v.aim);
-      this.push(at(head, 0, 0, 0, 0.42, 0.3, 0.52), metal);
-      this.push(at(head, 0, 0.17, 0, 0.44, 0.05, 0.54), brass);
-      this.push(at(head, 0, 0.02, -0.5 + recoil, 0.08, 0.08, 0.6), rgb("#1f2427"));
-      // A glowing eye; brighter while it is shooting.
-      const hot = fired < 400 ? 1 : 0.4;
-      this.push(at(head, 0.12, 0.05, -0.27, 0.08, 0.06, 0.02), rgb("#ff7a5a"), hot);
-      if (fired < 60) {
-        const mz = apply(head, 0, 0.02, -0.85);
-        this.glows.push({ x: mz[0], y: mz[1], z: mz[2], s: 0.35, c: rgb("#ffd27a"), a: 1 });
-      }
-      this.frameDecals.push({ x, z, size: 0.9, rot: 0, c: INK, a: 0.3, kind: 0, born: 0 });
+      this.drawSentry(x, z, v.aim, v.fired, now);
     }
   }
 
-  /** Power-ups waiting on the field: a spinning token under a pillar of light. */
+  /** Power-ups waiting on the field. */
   private drawPickups(now: number): void {
-    for (const p of this.game.world.pickups) {
-      const def = POWERS[p.kind];
-      if (!def) continue;
-      const c = rgb(def.color);
-      const y = 1.0 + Math.sin(now / 300 + p.id) * 0.15;
-      const m = rotateY(translate(identity(), p.x, y, p.z), now / 400 + p.id);
-      rotateZ(m, 0.6);
-      this.push(at(m, 0, 0, 0, 0.42, 0.42, 0.42), c, 0.9);
-      this.push(at(m, 0, 0, 0, 0.5, 0.12, 0.12), shade(c, 0.6), 0.4);
-      this.glows.push({ x: p.x, y, z: p.z, s: 1.1, c, a: 0.55 + 0.2 * Math.sin(now / 120) });
-      this.beams.push({ a: [p.x, 0, p.z], b: [p.x, 14, p.z], w: 0.18, c, age: 0, life: 0.02 });
-      this.frameDecals.push({ x: p.x, z: p.z, size: 1.1, rot: 0, c: shade(c, 0.4), a: 0.4, kind: 0, born: 0 });
-    }
+    for (const p of this.game.world.pickups) this.drawPickup(p, now);
   }
 
   private updateGun(now: number, dt: number): void {
@@ -2362,31 +2492,14 @@ export class View {
     const game = this.game;
     const w = game.weapon;
     const m = this.gunM;
-    // Spinning parts turn round the barrel axis, which runs through the muzzle.
-    const axis = w.muzzle[1];
-    const spun = rotateZ(translate(clone(m), 0, axis, 0), this.barrelRot);
-    for (const p of w.model) {
-      if (p.spin) this.push(at(spun, p.p[0], p.p[1] - axis, p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
-      else this.push(at(m, p.p[0], p.p[1], p.p[2], p.s[0], p.s[1], p.s[2]), rgb(p.c), p.e ?? 0);
-    }
+    this.drawWeapon(m, w, this.barrelRot);
     // Hands in fingerless gloves of your colour.
     const coat = rgb(game.color);
     this.push(at(m, 0, -0.085, 0.07, 0.075, 0.08, 0.09), rgb("#d8b89a"));
     this.push(at(m, 0, -0.1, 0.12, 0.08, 0.05, 0.05), shade(coat, 0.8));
     const front = Math.min(-0.16, w.muzzle[2] * 0.5);
     this.push(at(m, -0.01, -0.065, front, 0.08, 0.07, 0.08), rgb("#d8b89a"));
-    if (game.gun.flash > 0 && w.fire !== Kind.Flame) {
-      const mz = this.muzzle();
-      const big = w.id === 2 || w.id === 5 || w.id === 8 ? 1.6 : 1;
-      this.glows.push({ x: mz[0], y: mz[1], z: mz[2], s: 0.16 * big * (0.6 + game.gun.flash), c: rgb(w.tracer), a: game.gun.flash });
-      // A six-pointed star of fire and a tongue thrown forward, turned a little each shot.
-      const f = game.gun.flash;
-      const hot = mixc(rgb(w.tracer), WHITE, 0.45);
-      const star = rotateZ(translate(clone(m), w.muzzle[0], w.muzzle[1], w.muzzle[2] - 0.02 * big), this.flashRot);
-      for (let k = 0; k < 3; k++) this.push(at(rotateZ(clone(star), (k * Math.PI) / 3), 0, 0, 0, 0.014 * big, 0.17 * big * f, 0.006), hot, 1);
-      this.push(at(star, 0, 0, -0.06 * big * f, 0.035 * big * f, 0.035 * big * f, 0.13 * big * f), hot, 1);
-      if (game.gun.flash > 0.85) this.light(mz[0], mz[1], mz[2], w.tracer, 7, 50);
-    }
+    if (game.gun.flash > 0 && w.fire !== Kind.Flame) this.drawMuzzleFlash(m, w, game.gun.flash, this.flashRot);
   }
 
   // ---- the 2D overlay ---------------------------------------------------------------------------

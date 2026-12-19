@@ -8,10 +8,11 @@ A tiny shell for real-time browser games with friends.
 - **Arcana 3D**: the same game drawn in 3D with WebGL2, with rooms of its own.
 - **Idea Board**: everyone pins short ideas to one big shared board in 3D, upvotes the ones they agree with, and can copy them out or download them with their votes as Markdown.
 - **Pale Horde**: a co-op incremental first-person shooter at dusk. Zombies walk out of the fog toward your camp, every kill pays into one money pool the whole team spends, and the room wins when it has put down one billion of them.
+- **Pale Horde: asset lobby**, for admins only: every model, effect and sound of Pale Horde on its own, to turn round and look at closely.
 
 Planned work is in [ROADMAP.md](ROADMAP.md).
 
-The web client is TypeScript with no runtime dependencies. It is bundled into one `index.html`, one JS file and one CSS file, and the server hosts them.
+The web client is TypeScript with no runtime dependencies. It is bundled into one `index.html`, one JS file and one CSS file, and the server hosts them. Admin-only pages are split into their own JS file, loaded only when one opens, so players never download them.
 
 ```
 crates/partie-protocol  wire format: JSON control messages + binary event frames (pure, no I/O)
@@ -56,7 +57,7 @@ ENTRY_CODE=letmein PORT=8080 STORAGE_DIR=./storage cargo run
 
 There are no accounts. `POST /api/login {"code": …}` checks the entry code and returns a session token, which is a hash of the code, so the browser never stores the code itself. Failed attempts are rate-limited. The token is needed for `/ws`. Players then choose a display name, which is only saved in their browser (`localStorage`). A random per-browser `uid` lets games recognise a returning player.
 
-**Admin mode.** If `ADMIN_CODE` is set, the dashboard footer has an "admin" link. Entering the admin code there calls `POST /api/admin {"code": …}` (with the session token as `Authorization: Bearer …`) and returns an admin token, again a hash, so the code itself is never stored. The browser keeps the token and sends it on the WebSocket with an `admin` message. While admin mode is on, the admin line also has a "join QR" button. It shows a QR code that signs a phone in without typing the entry code: `GET /api/join-qr?base=<origin>` (with the session token and `X-Admin-Token`) returns an SVG of `<origin>/#join=<session token>`. Under the QR is the same address as a link (`<origin>/#join=<session token>`) with a copy button, so it can be sent by message. The QR and the link carry the session token, not the entry code, and changing the entry code makes both stop working. Opening a `#join=` link signs the browser in and removes the token from the address bar. While admin mode is on, every room in the dashboard has a Delete button. Wrong admin codes count against the same rate limit as wrong entry codes. Changing `ADMIN_CODE` ends every admin session.
+**Admin mode.** If `ADMIN_CODE` is set, the dashboard footer has an "admin" link. Entering the admin code there calls `POST /api/admin {"code": …}` (with the session token as `Authorization: Bearer …`) and returns an admin token, again a hash, so the code itself is never stored. The browser keeps the token and sends it on the WebSocket with an `admin` message. While admin mode is on, the admin line also has a "join QR" button. It shows a QR code that signs a phone in without typing the entry code: `GET /api/join-qr?base=<origin>` (with the session token and `X-Admin-Token`) returns an SVG of `<origin>/#join=<session token>`. Under the QR is the same address as a link (`<origin>/#join=<session token>`) with a copy button, so it can be sent by message. The QR and the link carry the session token, not the entry code, and changing the entry code makes both stop working. Opening a `#join=` link signs the browser in and removes the token from the address bar. While admin mode is on, every room in the dashboard has a Delete button, and the dashboard shows the admin-only pages (games with `adminOnly`, such as the [Pale Horde asset lobby](#pale-horde-asset-lobby)). Opening one without admin mode goes back to the dashboard, and so does leaving admin mode while one is open. These pages hold no secrets (their code is in the public bundle like everything else), so the check is in the browser only. Wrong admin codes count against the same rate limit as wrong entry codes. Changing `ADMIN_CODE` ends every admin session.
 
 ## The relay protocol
 
@@ -121,6 +122,8 @@ export const myGame: GameModule = {
   },
 };
 ```
+
+Two optional fields change how the shell treats a game. `adminOnly: true` shows it on the dashboard, and lets it open, only while admin mode is on. `solo: true` means it needs no room: the shell joins none for it, and its dashboard card has an Open button instead of rooms.
 
 Every game ships a `screenshot.webp` next to its `index.ts` (16:9, 960×540 is plenty). Importing it gives the bundled URL under `/assets/`. Take it from a real session with a few players in the room, so the dashboard shows the game as it is played.
 
@@ -265,6 +268,19 @@ The room wins when it has put down **one billion zombies**, counted across every
   - **Weapons** are built from 10 to 14 parts each: sights, magazines, trigger guards, stocks, scopes, the launcher's drum, the railgun's coils and the minigun's six barrels, which spin up with the trigger and run down after. Firing throws a six-pointed star of flame from the muzzle, a puff of smoke, and a spent case flicked out to the right (a red shell from the shotgun).
 - **Sound:** everything is synthesised with WebAudio oscillators and filtered noise, with no sound files. Under the guns, the horde and the camp clock, a wind blows across the field all the time. The fire roars and crackles as you come near it, crickets sing between waves and fall quiet when one starts, during a wave the horde groans far out in the fog, and now and then a crow calls. These sounds come from either side, and the distant ones are muffled.
 - **Debugging:** add `?debug` to the URL to expose the game as `window.horde`.
+- **The renderer** is split in two (`view.ts`). `Stage` is the renderer without the game: WebGL setup, the passes, the effects and every model that moves (zombies, survivors, weapons, machines, barricades, power-ups). `View` extends it with the player's camera, the game's lights and the HUD marks. Everything that never moves is built by plain functions (`buildProp`, `buildStation`, `buildFirePit`, `buildPalisade`, `buildSteps`, `buildNest`, and `buildScenery` for the whole field), so each can also be built on its own.
+
+### Pale Horde asset lobby
+
+An admin-only page (`gallery.ts`, the `pale-horde-assets` game, `adminOnly` and `solo`) that shows Pale Horde's assets one at a time. It draws with the game's own `Stage` and builders, so a model looks there exactly as it does on the field.
+
+- **What is in it:** 78 models and effects, and the 37 sounds.
+  - **Zombies:** each of the nine kinds, with ten looks to step through that between them cover everything `zombieLook` can give (each hair style, a lost arm on either side, a hanging jaw, short and tall). Attack, Hit and Die play the swing, the flash and the ink burst, then the zombie climbs back out of the earth. The spitter spits and the bloater leaves its gas. Two line-ups show every kind side by side and every look side by side.
+  - **Survivors** holding each weapon, and the **nine weapons** at their real size, firing with their muzzle flash, tracers, flame, shell or spinning barrels.
+  - **Machines** (the sentry, the three totems, the engineer's turret, flame trap and tesla coil), **the base** (both barricades at every stage from whole to broken, the palisade, the firing steps, the nest), **the camp** (the fire pit and the five stations, with coins, the radio light and the clock's hands), **every prop on the field** with its variants, the whole field fully built, the **power-ups** and the **effects** (explosion, mortar strike, blast round, ink, hit splash, dust, acid, gas, chain lightning, flame, tracers, coins, smoke, ground stains, nuke), which replay on their own.
+  - **Sounds:** a button for every sound the game makes, and the field's ambience. The list is typed against `Sfx`, so a new sound that is not added fails the type check.
+- **Controls:** drag to turn, right-drag or shift-drag to move, wheel to zoom. ←/→ step through the assets, ↑/↓ through the variants, Space plays the first action, T stops the turntable, F frames the asset again, M mutes and `/` searches. The card shows the asset's size, its static triangles and its moving boxes.
+- The last asset viewed is remembered in the browser. `?debug` exposes the gallery as `window.hordeGallery`.
 
 ## Deployment
 

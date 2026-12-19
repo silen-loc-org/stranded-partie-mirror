@@ -1,5 +1,6 @@
 import type { GameModule } from "../types";
 import screenshot from "./screenshot.webp";
+import assetsShot from "./assets.webp";
 import { Game } from "./game";
 
 export const horde: GameModule = {
@@ -27,6 +28,46 @@ export const horde: GameModule = {
     // `?debug` exposes the game object for automated tests and tinkering in the console.
     if (new URLSearchParams(location.search).has("debug")) (window as unknown as { horde?: Game }).horde = game;
     return () => game.destroy();
+  },
+};
+
+/** Every model, effect and sound of Pale Horde, one at a time, for admins to look at closely. */
+export const hordeAssets: GameModule = {
+  id: "pale-horde-assets",
+  title: "Pale Horde: asset lobby",
+  tagline: "Every model, effect and sound, one at a time.",
+  description:
+    "For admins: walk through all of Pale Horde's assets on their own. Every zombie kind with each look it can have, the survivors, the nine weapons, machines and totems, the base, the camp's stations, every prop on the field, the power-ups, the effects and the sounds. Turn each one round, zoom in and play its actions. Needs WebGL2.",
+  maxPlayers: 1,
+  accent: "#e59a7a",
+  genre: "Shooter",
+  keywords: "admin assets models gallery viewer zombies weapons props effects sounds pale horde",
+  screenshot: assetsShot,
+  controls: [
+    ["Drag", "turn"],
+    ["Wheel", "zoom"],
+    ["← →", "asset"],
+    ["↑ ↓", "variant"],
+    ["Space", "play"],
+  ],
+  adminOnly: true,
+  solo: true,
+  mount(ctx) {
+    if (!document.createElement("canvas").getContext("webgl2")) return unsupported(ctx.root, ctx.exit);
+    // Loaded when it opens: players never download the gallery.
+    let stop: (() => void) | null = null;
+    let gone = false;
+    import("./gallery")
+      .then((m) => {
+        if (!gone) stop = m.mountGallery(ctx);
+      })
+      .catch(() => {
+        if (!gone) ctx.exit();
+      });
+    return () => {
+      gone = true;
+      stop?.();
+    };
   },
 };
 

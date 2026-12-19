@@ -1,5 +1,6 @@
 // Bundles the web client into dist/: index.html plus one hashed JS and one
-// hashed CSS file under dist/assets/. No runtime dependencies.
+// hashed CSS file under dist/assets/, and a chunk for each page that is imported
+// when it opens (the admin-only ones). No runtime dependencies.
 import { rmSync, watch } from "node:fs";
 
 const outdir = new URL("./dist", import.meta.url).pathname;
@@ -12,6 +13,8 @@ async function build(): Promise<boolean> {
     minify: true,
     sourcemap: "none",
     target: "browser",
+    // Admin-only pages are imported when they open, so players never download them.
+    splitting: true,
     // Absolute URLs, so imported images resolve to /assets/… from any page.
     publicPath: "/",
     naming: { entry: "[name].[ext]", chunk: "assets/[name]-[hash].[ext]", asset: "assets/[name]-[hash].[ext]" },
